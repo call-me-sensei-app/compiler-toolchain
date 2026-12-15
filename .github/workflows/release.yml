@@ -1,0 +1,222 @@
+name: Build & Release Angelo Toolchain
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      components:
+        description: 'Components to build (all, or comma-separated subset of: llvm,shaders,cpython)'
+        required: true
+        default: 'all'
+      publish_release:
+        description: 'Publish artifacts to a GitHub Release'
+        type: boolean
+        default: false
+      release_tag:
+        description: 'Release tag (e.g. v2026.12.1; defaults to v<version> from toolchain.json)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: angelo-toolchain-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      build_llvm: ${{ steps.meta.outputs.build_llvm }}
+      build_shaders: ${{ steps.meta.outputs.build_shaders }}
+      build_cpython: ${{ steps.meta.outputs.build_cpython }}
+      should_publish: ${{ steps.meta.outputs.should_publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          VER="$(python3 -c "import json; print(json.load(open('toolchain.json'))['version'])")"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#v}"
+            PUB="true"
+            COMPS="all"
+          else
+            TAG="${{ inputs.release_tag }}"
+            [[ -z "$TAG" ]] && TAG="v${VER}"
+            VER="${TAG#v}"
+            PUB="${{ inputs.publish_release }}"
+            COMPS="${{ inputs.components }}"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$PUB" >> "$GITHUB_OUTPUT"
+          if [[ "$COMPS" == "all" || ",$COMPS," == *",llvm,"* ]]; then echo "build_llvm=true"; else echo "build_llvm=false"; fi >> "$GITHUB_OUTPUT"
+          if [[ "$COMPS" == "all" || ",$COMPS," == *",shaders,"* ]]; then echo "build_shaders=true"; else echo "build_shaders=false"; fi >> "$GITHUB_OUTPUT"
+          if [[ "$COMPS" == "all" || ",$COMPS," == *",cpython,"* ]]; then echo "build_cpython=true"; else echo "build_cpython=false"; fi >> "$GITHUB_OUTPUT"
+
+  build-shaders:
+    needs: plan
+    if: needs.plan.outputs.build_shaders == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos-arm64
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: Build & verify SPIRV-Tools + SPIRV-Cross
+        run: |
+          ./scripts/build-shaders.sh \
+            --version "${{ needs.plan.outputs.version }}" \
+            --work-dir "$RUNNER_TEMP/shaders-work" \
+            --dist-dir "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shaders-${{ matrix.platform }}
+          path: ${{ runner.temp }}/dist/angelo-shaders-*.tar.gz
+          retention-days: 14
+
+  build-cpython:
+    needs: plan
+    if: needs.plan.outputs.build_cpython == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos-arm64
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang cmake curl libbz2-dev libffi-dev liblzma-dev \
+            libncurses-dev libreadline-dev libsqlite3-dev pkg-config uuid-dev
+      - name: Build & verify CPython 3.13
+        run: |
+          ./scripts/build-cpython.sh \
+            --version "${{ needs.plan.outputs.version }}" \
+            --work-dir "$RUNNER_TEMP/cpython-work" \
+            --dist-dir "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpython-${{ matrix.platform }}
+          path: ${{ runner.temp }}/dist/angelo-cpython-*.tar.gz
+          retention-days: 14
+
+  build-llvm:
+    needs: plan
+    if: needs.plan.outputs.build_llvm == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos-arm64
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free runner disk space (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/.ghcup /opt/hostedtoolcache/CodeQL || true
+          df -h
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build lld python3 zlib1g-dev
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: Build & verify LLVM/Clang 24 + LLD
+        run: |
+          ./scripts/build-llvm.sh \
+            --version "${{ needs.plan.outputs.version }}" \
+            --targets "AArch64;X86;ARM" \
+            --work-dir "$RUNNER_TEMP/llvm-work" \
+            --dist-dir "$RUNNER_TEMP/dist"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: llvm-${{ matrix.platform }}
+          path: ${{ runner.temp }}/dist/angelo-llvm-*.tar.gz
+          retention-days: 14
+
+  publish-release:
+    needs: [plan, build-shaders, build-cpython, build-llvm]
+    if: always() && needs.plan.outputs.should_publish == 'true' && (needs.build-shaders.result == 'success' || needs.build-shaders.result == 'skipped') && (needs.build-cpython.result == 'success' || needs.build-cpython.result == 'skipped') && (needs.build-llvm.result == 'success' || needs.build-llvm.result == 'skipped')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download all built tarballs
+        uses: actions/download-artifact@v4
+        with:
+          path: release-dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt and release-manifest.json
+        run: |
+          cd release-dist
+          sha256sum angelo-*.tar.gz | sort -k2 > SHA256SUMS.txt
+          python3 - ../toolchain.json "${{ needs.plan.outputs.version }}" <<'PY'
+          import datetime, hashlib, json, os, sys
+          with open(sys.argv[1], "r", encoding="utf-8") as f:
+              pins = json.load(f)
+          artifacts = []
+          for name in sorted(os.listdir(".")):
+              if not name.endswith(".tar.gz"):
+                  continue
+              h = hashlib.sha256()
+              with open(name, "rb") as f:
+                  for chunk in iter(lambda: f.read(1 << 20), b""):
+                      h.update(chunk)
+              artifacts.append({"name": name, "size_bytes": os.path.getsize(name), "sha256": h.hexdigest()})
+          manifest = {
+              "version": sys.argv[2],
+              "generated_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "components": pins["components"],
+              "artifacts": artifacts,
+          }
+          with open("release-manifest.json", "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+              f.write("\n")
+          PY
+          ls -lh
+          cat SHA256SUMS.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ needs.plan.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-dist/* --clobber
+          else
+            gh release create "$TAG" release-dist/* \
+              --title "Angelo Toolchain ${TAG}" \
+              --notes "Versioned prebuilt release of Angelo Toolchain (LLVM/Clang 24 + LLD, SPIRV-Tools + SPIRV-Cross, CPython 3.13) built from pinned commits in \`toolchain.json\`."
+          fi

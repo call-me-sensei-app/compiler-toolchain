@@ -1,0 +1,41 @@
+{
+  "version": "2026.12.1",
+  "release_repo": "call-me-sensei-app/angelo-toolchain",
+  "components": {
+    "llvm": {
+      "repo": "https://github.com/call-me-sensei-app/llvm-project.git",
+      "upstream": "https://github.com/llvm/llvm-project.git",
+      "branch": "angelo/main",
+      "commit": "96dc7a7b946050a174cdc0e837b77f66d0fb006e",
+      "description": "Unified LLVM/Clang 24 + LLD (ld64.lld Mach-O & ld.lld ELF) performance fork"
+    },
+    "spirv_tools": {
+      "repo": "https://github.com/call-me-sensei-app/SPIRV-Tools.git",
+      "upstream": "https://github.com/KhronosGroup/SPIRV-Tools.git",
+      "branch": "angelo/main",
+      "commit": "98d7916db318dc56fe803ba33e0912e92a7bd0b0",
+      "description": "SPIRV-Tools (spirv-opt) fork with mobile Vulkan & Apple Metal shader pipeline"
+    },
+    "spirv_headers": {
+      "repo": "https://github.com/KhronosGroup/SPIRV-Headers.git",
+      "upstream": "https://github.com/KhronosGroup/SPIRV-Headers.git",
+      "branch": "main",
+      "commit": "7944ae8122329d77f6618b5984bd95335828eb1a",
+      "description": "Khronos SPIRV-Headers pinned to the exact tested commit for SPIRV-Tools"
+    },
+    "spirv_cross": {
+      "repo": "https://github.com/call-me-sensei-app/SPIRV-Cross.git",
+      "upstream": "https://github.com/KhronosGroup/SPIRV-Cross.git",
+      "branch": "angelo/main",
+      "commit": "700922f83daf592bb36fdd66c1cfbd61599ea323",
+      "description": "SPIRV-Cross fork with optimized ParsedIR, containers, and Metal/GLSL emission"
+    },
+    "cpython": {
+      "repo": "https://github.com/call-me-sensei-app/cpython.git",
+      "upstream": "https://github.com/python/cpython.git",
+      "branch": "angelo/3.13",
+      "commit": "f6ca81992cb2b11072d350e4b9b52d15231cb48f",
+      "description": "100% cp313 ABI-compatible CPython 3.13.13 fork (tail-call interp, NEON/SSE2 SIMD, sealed bytecode)"
+    }
+  }
+}

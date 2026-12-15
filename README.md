@@ -1,0 +1,85 @@
+# Angelo Toolchain (`call-me-sensei-app/angelo-toolchain`)
+
+Unified build, packaging, versioning, and distribution repo for our four high-performance, upstream-tracked open-source runtime and compiler forks — built for **Angelo** and **UE 5.9**, and usable by any Python, C++, or mobile graphics developer.
+
+Instead of rebuilding LLVM/Clang, LLD, SPIRV-Tools, SPIRV-Cross, and CPython on every developer laptop or CI runner, `angelo-toolchain` pins exact tested commits in [`toolchain.json`](toolchain.json), builds verified prebuilt tarballs via GitHub Actions, and installs them in seconds via [`scripts/install.sh`](scripts/install.sh).
+
+---
+
+## Included Forks (Pinned in `toolchain.json`)
+
+| Component | Upstream-Tracked Fork | Default Branch | Key Verified Gains (Idle Apple M4 Pro) |
+| :--- | :--- | :--- | :--- |
+| **LLVM / Clang / LLD** | [call-me-sensei-app/llvm-project](https://github.com/call-me-sensei-app/llvm-project) | `angelo/main` | **+30.9%** C++20 runtime (`1.75×` ECS/skinning, `1.62×` virtual ticks, strict IEEE-754), **`1.38–1.50×`** faster Mach-O linking, **up to -34%** peak linker RAM, **-15.3%** Android ARM64 `.so` size |
+| **SPIRV-Tools** | [call-me-sensei-app/SPIRV-Tools](https://github.com/call-me-sensei-app/SPIRV-Tools) | `angelo/main` | **-22.5%** mobile GPU register pressure (skinning live scalars **-40.9%**), **-35.5%** ALU/mem/branch ops, **-9.7%** iPhone Metal `.air` bytecode, **`1.11×`** faster `spirv-opt` |
+| **SPIRV-Cross** | [call-me-sensei-app/SPIRV-Cross](https://github.com/call-me-sensei-app/SPIRV-Cross) | `angelo/main` | Faster `ParsedIR`, containers, and Metal (MSL) / GLSL emission (`1.02×` faster paired with `SPIRV-Tools`) |
+| **CPython 3.13** | [call-me-sensei-app/cpython](https://github.com/call-me-sensei-app/cpython) | `angelo/3.13` | 100% `cp313` ABI-compatible: **`9.12×`** `json.dumps`, **`5.81×`** `json.loads`, **`1.83×`** UTF-8 decode, **`1.75×`** regex, **`1.29×`** call-heavy Python (3.14 tail-call backport), `PYTHONSEALEDBYTECODE=1` |
+
+---
+
+## Quick Install (Dev Machines & CI)
+
+Install all components (or any subset) from a published GitHub Release with automatic SHA-256 verification:
+
+```bash
+# Install all components into ~/.angelo-toolchain
+./scripts/install.sh --version v2026.12.1 --components llvm,shaders,cpython --prefix ~/.angelo-toolchain
+source ~/.angelo-toolchain/env.sh
+
+# Or install only what a specific job needs (e.g. shaders + llvm for mobile CI):
+./scripts/install.sh --version v2026.12.1 --components llvm,shaders --prefix "$RUNNER_TEMP/angelo-toolchain"
+```
+
+Or run directly via `curl` in CI without cloning this repo:
+```bash
+curl -fsSL https://raw.githubusercontent.com/call-me-sensei-app/angelo-toolchain/main/scripts/install.sh \
+  | bash -s -- --version v2026.12.1 --components llvm,shaders --prefix "$HOME/.angelo-toolchain"
+```
+
+---
+
+## Integration Guides
+
+- **UE 5.9 Integration (Android NDK overlay, Linux toolchain, macOS/iOS `ld64.lld`, Shader SDK / DDC):** see [`docs/UE5_INTEGRATION.md`](docs/UE5_INTEGRATION.md)
+- **Angelo Integration (CPython 3.13 drop-in, C++20 Clang/LLD flags, SPIR-V shader cooking):** see [`docs/ANGELO_INTEGRATION.md`](docs/ANGELO_INTEGRATION.md)
+
+### Android NDK Overlay One-Liner (Zero UE Source Changes)
+Non-destructively creates an Android NDK copy/symlink overlay that swaps in Angelo’s Clang 24 + `ld.lld` while preserving the NDK’s Android sysroot, `libc++`, and target `compiler-rt` runtime libraries:
+
+```bash
+./scripts/overlay-android-ndk.sh \
+  --base-ndk "$ANDROID_HOME/ndk/27.2.12479018" \
+  --angelo-llvm "$HOME/.angelo-toolchain/llvm" \
+  --output "$HOME/android-ndk-angelo" \
+  --symlink
+
+export NDKROOT="$HOME/android-ndk-angelo"
+export ANDROID_NDK_ROOT="$HOME/android-ndk-angelo"
+```
+
+---
+
+## Building Locally from Pinned Sources
+
+Each script reads its exact pinned commit from [`toolchain.json`](toolchain.json), runs end-to-end smoke checks, and emits verified `.tar.gz` tarballs + `SHA256SUMS.txt` into `dist/`:
+
+```bash
+# Build everything (macOS arm64 or Linux x86_64)
+./scripts/build-all.sh --ccache
+
+# Or build individual components:
+./scripts/build-shaders.sh --ccache     # ~15–30s: spirv-opt/val/as/dis + spirv-cross + static SDK libs & headers
+./scripts/build-cpython.sh              # ~10 min: PGO + ThinLTO + zlib-ng + OpenSSL 3.5.6 + sealed bytecode
+./scripts/build-llvm.sh --ccache        # Clang 24 + LLD + core binutils (stripped distribution)
+```
+
+Local checkouts can be passed directly (skipping fresh clones) via `--src-dir` / `--spirv-tools-dir` / `--spirv-cross-dir` or environment variables (`ANGELO_LOCAL_LLVM_DIR`, `ANGELO_LOCAL_SPIRV_TOOLS_DIR`, `ANGELO_LOCAL_SPIRV_CROSS_DIR`, `ANGELO_LOCAL_CPYTHON_DIR`).
+
+---
+
+## Releasing & Syncing Upstream Fixes
+
+1. Rebase the individual fork(s) (`llvm-project`, `SPIRV-Tools`, `SPIRV-Cross`, or `cpython`) onto upstream `main` / `3.13` and run their test gates.
+2. Update the pinned commit SHA(s) and `version` in [`toolchain.json`](toolchain.json).
+3. Commit and push a release tag (e.g. `git tag v2026.12.1 && git push origin v2026.12.1`) — GitHub Actions builds macOS arm64 and Linux x86_64 tarballs, verifies smoke tests, generates `SHA256SUMS.txt` + `release-manifest.json`, and publishes the GitHub Release automatically.
+4. Bump the `--version` tag in Angelo and UE 5.9 CI.

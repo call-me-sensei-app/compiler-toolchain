@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# Non-destructively create an Android NDK overlay using Angelo's LLVM/Clang 24 + LLD.
+# Keeps the stock NDK's Android sysroot, libc++, API headers, and compiler-rt target runtimes
+# intact while replacing host clang/clang++/lld/ld.lld/llvm-* binaries and merging Clang 24
+# resource headers with the NDK's target compiler-rt libraries.
+set -euo pipefail
+
+BASE_NDK=""
+ANGELO_LLVM=""
+OUTPUT_NDK=""
+MODE="copy"
+
+usage() {
+    cat <<EOF
+Usage: $0 --base-ndk <ndk-dir> --angelo-llvm <angelo-llvm-dir> --output <out-ndk-dir> [options]
+
+Options:
+  --base-ndk DIR      Path to stock Android NDK (e.g. \$ANDROID_HOME/ndk/27.2.12479018)
+  --angelo-llvm DIR   Extracted angelo-llvm-<ver>-<os>-<arch> prefix directory
+  --output DIR        Destination path for the overlaid Android NDK (will be created)
+  --symlink           Symlink unchanged top-level NDK dirs instead of copying (fast, minimal disk)
+  -h, --help          Show this help
+
+After running, point UE 5.9 / CMake / Gradle to the overlay:
+  export NDKROOT="<out-ndk-dir>"
+  export ANDROID_NDK_ROOT="<out-ndk-dir>"
+EOF
+    exit 1
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --base-ndk) BASE_NDK="$2"; shift 2 ;;
+        --angelo-llvm) ANGELO_LLVM="$2"; shift 2 ;;
+        --output) OUTPUT_NDK="$2"; shift 2 ;;
+        --symlink) MODE="symlink"; shift ;;
+        -h|--help) usage ;;
+        *) echo "Unknown option: $1" >&2; usage ;;
+    esac
+done
+
+[[ -n "$BASE_NDK" && -n "$ANGELO_LLVM" && -n "$OUTPUT_NDK" ]] || usage
+BASE_NDK="$(cd "$BASE_NDK" && pwd)"
+ANGELO_LLVM="$(cd "$ANGELO_LLVM" && pwd)"
+
+if [[ ! -x "$ANGELO_LLVM/bin/clang" || ! -x "$ANGELO_LLVM/bin/ld.lld" ]]; then
+    echo "ERROR: $ANGELO_LLVM/bin must contain clang and ld.lld" >&2
+    exit 1
+fi
+
+HOST_TAG=""
+case "$(uname -s)" in
+    Darwin) HOST_TAG="darwin-x86_64" ;; # Android NDK uses darwin-x86_64 even on Apple Silicon
+    Linux)  HOST_TAG="linux-x86_64" ;;
+    *)      echo "ERROR: Unsupported host OS $(uname -s)" >&2; exit 1 ;;
+esac
+
+BASE_PREBUILT="$BASE_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+if [[ ! -d "$BASE_PREBUILT" ]]; then
+    # Fallback: detect whatever single prebuilt tag exists in the NDK
+    BASE_PREBUILT="$(find "$BASE_NDK/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -n 1 || true)"
+    if [[ -z "$BASE_PREBUILT" ]]; then
+        echo "ERROR: Could not find toolchains/llvm/prebuilt/<host> inside $BASE_NDK" >&2
+        exit 1
+    fi
+    HOST_TAG="$(basename "$BASE_PREBUILT")"
+fi
+
+if [[ -e "$OUTPUT_NDK" ]]; then
+    echo "ERROR: Output path already exists: $OUTPUT_NDK (remove it first or pick a new path)" >&2
+    exit 1
+fi
+
+echo "=== Creating Android NDK overlay ($MODE mode) ==="
+echo "  Base NDK:    $BASE_NDK ($HOST_TAG)"
+echo "  Angelo LLVM: $ANGELO_LLVM"
+echo "  Output NDK:  $OUTPUT_NDK"
+
+mkdir -p "$OUTPUT_NDK"
+if [[ "$MODE" == "symlink" ]]; then
+    # Symlink everything except toolchains/, then mirror toolchains/llvm/prebuilt/<host>
+    for item in "$BASE_NDK"/*; do
+        name="$(basename "$item")"
+        if [[ "$name" == "toolchains" ]]; then
+            continue
+        fi
+        ln -s "$item" "$OUTPUT_NDK/$name"
+    done
+    mkdir -p "$OUTPUT_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+    for item in "$BASE_NDK/toolchains"/*; do
+        name="$(basename "$item")"
+        [[ "$name" == "llvm" ]] && continue
+        ln -s "$item" "$OUTPUT_NDK/toolchains/$name"
+    done
+    OUT_PREBUILT="$OUTPUT_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+    for item in "$BASE_PREBUILT"/*; do
+        name="$(basename "$item")"
+        if [[ "$name" == "bin" || "$name" == "lib" ]]; then
+            cp -a "$item" "$OUT_PREBUILT/$name"
+        else
+            ln -s "$item" "$OUT_PREBUILT/$name"
+        fi
+    done
+else
+    cp -a "$BASE_NDK/." "$OUTPUT_NDK/"
+    OUT_PREBUILT="$OUTPUT_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+fi
+
+# 1. Detect Angelo Clang's exact versioned binary & major version
+ANGELO_CLANG_REAL="$(readlink "$ANGELO_LLVM/bin/clang" 2>/dev/null || echo "clang")"
+ANGELO_CLANG_MAJOR="$(basename "$(find "$ANGELO_LLVM/lib/clang" -mindepth 1 -maxdepth 1 -type d | head -n 1)")"
+if [[ -z "$ANGELO_CLANG_MAJOR" ]]; then
+    echo "ERROR: Could not find resource dir under $ANGELO_LLVM/lib/clang" >&2
+    exit 1
+fi
+
+# 2. Detect stock NDK Clang resource dir (holds Android compiler-rt target libs like libclang_rt.builtins-aarch64-android.a)
+NDK_CLANG_RES_DIR="$(find "$OUT_PREBUILT/lib/clang" -mindepth 1 -maxdepth 1 -type d | head -n 1 || true)"
+if [[ -z "$NDK_CLANG_RES_DIR" ]]; then
+    # Older NDKs used lib64/clang/<ver>
+    NDK_CLANG_RES_DIR="$(find "$OUT_PREBUILT/lib64/clang" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | head -n 1 || true)"
+fi
+
+# 3. Overlay Angelo host binaries into $OUT_PREBUILT/bin
+# Replace clang, clang++, clang-<old>, lld, ld.lld, and core llvm-* binutils while keeping NDK target wrapper scripts!
+rm -f "$OUT_PREBUILT/bin/clang" "$OUT_PREBUILT/bin/clang++" "$OUT_PREBUILT/bin/clang-"[0-9]* \
+      "$OUT_PREBUILT/bin/lld" "$OUT_PREBUILT/bin/ld.lld" "$OUT_PREBUILT/bin/ld64.lld"
+
+TOOLS_TO_COPY=(
+    "$ANGELO_CLANG_REAL"
+    clang
+    clang++
+    lld
+    ld.lld
+    ld64.lld
+    llvm-ar
+    llvm-ranlib
+    llvm-nm
+    llvm-objcopy
+    llvm-objdump
+    llvm-readobj
+    llvm-readelf
+    llvm-strip
+    llvm-symbolizer
+)
+for tool in "${TOOLS_TO_COPY[@]}"; do
+    if [[ -e "$ANGELO_LLVM/bin/$tool" || -L "$ANGELO_LLVM/bin/$tool" ]]; then
+        rm -f "$OUT_PREBUILT/bin/$tool"
+        cp -a "$ANGELO_LLVM/bin/$tool" "$OUT_PREBUILT/bin/$tool"
+    fi
+done
+
+# Copy shared libraries if LLVM was built with libLTO/etc.
+if [[ -d "$ANGELO_LLVM/lib" ]]; then
+    for lib in "$ANGELO_LLVM/lib"/libLTO.* "$ANGELO_LLVM/lib"/libRemarks.*; do
+        [[ -e "$lib" ]] || continue
+        cp -a "$lib" "$OUT_PREBUILT/lib/"
+    done
+fi
+
+# 4. Install Clang $ANGELO_CLANG_MAJOR resource headers AND bridge NDK's Android compiler-rt target libs
+ANGELO_RES_OUT="$OUT_PREBUILT/lib/clang/$ANGELO_CLANG_MAJOR"
+mkdir -p "$ANGELO_RES_OUT"
+rm -rf "$ANGELO_RES_OUT/include"
+cp -a "$ANGELO_LLVM/lib/clang/$ANGELO_CLANG_MAJOR/include" "$ANGELO_RES_OUT/include"
+
+if [[ -n "$NDK_CLANG_RES_DIR" && -d "$NDK_CLANG_RES_DIR/lib" ]]; then
+    if [[ "$NDK_CLANG_RES_DIR" != "$ANGELO_RES_OUT" ]]; then
+        rm -rf "$ANGELO_RES_OUT/lib"
+        cp -a "$NDK_CLANG_RES_DIR/lib" "$ANGELO_RES_OUT/lib"
+        if [[ -d "$NDK_CLANG_RES_DIR/share" && ! -d "$ANGELO_RES_OUT/share" ]]; then
+            cp -a "$NDK_CLANG_RES_DIR/share" "$ANGELO_RES_OUT/share"
+        fi
+    fi
+    echo "Bridged NDK compiler-rt runtimes from $(basename "$NDK_CLANG_RES_DIR") -> clang/$ANGELO_CLANG_MAJOR/lib"
+else
+    echo "WARNING: No existing NDK compiler-rt dir found under $OUT_PREBUILT/lib/clang" >&2
+fi
+
+# 5. Update any NDK target wrapper scripts that hardcoded clang-<old> instead of clang
+if [[ -d "$OUT_PREBUILT/bin" ]]; then
+    while IFS= read -r -d '' wrapper; do
+        if head -c 2 "$wrapper" 2>/dev/null | grep -q '^#!'; then
+            if grep -q 'clang-[0-9]' "$wrapper" 2>/dev/null; then
+                python3 - "$wrapper" <<'PY'
+import re, sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    txt = f.read()
+new = re.sub(r'\bclang-[0-9]+(\+\+)?\b', lambda m: 'clang++' if m.group(1) else 'clang', txt)
+if new != txt:
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(new)
+PY
+            fi
+        fi
+    done < <(find "$OUT_PREBUILT/bin" -maxdepth 1 -type f -name '*-linux-android*-clang*' -print0)
+fi
+
+# Record overlay metadata
+cat > "$OUTPUT_NDK/ANGELO_OVERLAY.txt" <<EOF
+base_ndk=$BASE_NDK
+angelo_llvm=$ANGELO_LLVM
+host_tag=$HOST_TAG
+clang_major=$ANGELO_CLANG_MAJOR
+EOF
+
+echo "=== Verifying overlaid NDK ==="
+"$OUT_PREBUILT/bin/clang++" --version
+"$OUT_PREBUILT/bin/ld.lld" --version
+echo ""
+echo "Android NDK overlay ready at: $OUTPUT_NDK"
+echo "Use with UE 5.9 / CMake:"
+echo "  export NDKROOT=\"$OUTPUT_NDK\""
+echo "  export ANDROID_NDK_ROOT=\"$OUTPUT_NDK\""
