@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Non-destructively create an Android NDK overlay using Angelo's LLVM/Clang 24 + LLD.
+# Non-destructively create an Android NDK overlay using our optimized LLVM/Clang 24 + LLD.
 # Keeps the stock NDK's Android sysroot, libc++, API headers, and compiler-rt target runtimes
 # intact while replacing host clang/clang++/lld/ld.lld/llvm-* binaries and merging Clang 24
 # resource headers with the NDK's target compiler-rt libraries.
 set -euo pipefail
 
 BASE_NDK=""
-ANGELO_LLVM=""
+LLVM_DIR=""
 OUTPUT_NDK=""
 MODE="copy"
 
 usage() {
     cat <<EOF
-Usage: $0 --base-ndk <ndk-dir> --angelo-llvm <angelo-llvm-dir> --output <out-ndk-dir> [options]
+Usage: $0 --base-ndk <ndk-dir> --llvm <llvm-dir> --output <out-ndk-dir> [options]
 
 Options:
   --base-ndk DIR      Path to stock Android NDK (e.g. \$ANDROID_HOME/ndk/27.2.12479018)
-  --angelo-llvm DIR   Extracted angelo-llvm-<ver>-<os>-<arch> prefix directory
+  --llvm DIR          Extracted compiler-toolchain llvm prefix directory
   --output DIR        Destination path for the overlaid Android NDK (will be created)
   --symlink           Symlink unchanged top-level NDK dirs instead of copying (fast, minimal disk)
   -h, --help          Show this help
@@ -31,7 +31,7 @@ EOF
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --base-ndk) BASE_NDK="$2"; shift 2 ;;
-        --angelo-llvm) ANGELO_LLVM="$2"; shift 2 ;;
+        --llvm|--angelo-llvm) LLVM_DIR="$2"; shift 2 ;;
         --output) OUTPUT_NDK="$2"; shift 2 ;;
         --symlink) MODE="symlink"; shift ;;
         -h|--help) usage ;;
@@ -39,12 +39,12 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-[[ -n "$BASE_NDK" && -n "$ANGELO_LLVM" && -n "$OUTPUT_NDK" ]] || usage
+[[ -n "$BASE_NDK" && -n "$LLVM_DIR" && -n "$OUTPUT_NDK" ]] || usage
 BASE_NDK="$(cd "$BASE_NDK" && pwd)"
-ANGELO_LLVM="$(cd "$ANGELO_LLVM" && pwd)"
+LLVM_DIR="$(cd "$LLVM_DIR" && pwd)"
 
-if [[ ! -x "$ANGELO_LLVM/bin/clang" || ! -x "$ANGELO_LLVM/bin/ld.lld" ]]; then
-    echo "ERROR: $ANGELO_LLVM/bin must contain clang and ld.lld" >&2
+if [[ ! -x "$LLVM_DIR/bin/clang" || ! -x "$LLVM_DIR/bin/ld.lld" ]]; then
+    echo "ERROR: $LLVM_DIR/bin must contain clang and ld.lld" >&2
     exit 1
 fi
 
@@ -73,7 +73,7 @@ fi
 
 echo "=== Creating Android NDK overlay ($MODE mode) ==="
 echo "  Base NDK:    $BASE_NDK ($HOST_TAG)"
-echo "  Angelo LLVM: $ANGELO_LLVM"
+echo "  LLVM:        $LLVM_DIR"
 echo "  Output NDK:  $OUTPUT_NDK"
 
 mkdir -p "$OUTPUT_NDK"
@@ -106,11 +106,11 @@ else
     OUT_PREBUILT="$OUTPUT_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
 fi
 
-# 1. Detect Angelo Clang's exact versioned binary & major version
-ANGELO_CLANG_REAL="$(readlink "$ANGELO_LLVM/bin/clang" 2>/dev/null || echo "clang")"
-ANGELO_CLANG_MAJOR="$(basename "$(find "$ANGELO_LLVM/lib/clang" -mindepth 1 -maxdepth 1 -type d | head -n 1)")"
+# 1. Detect overlaid Clang's exact versioned binary & major version
+ANGELO_CLANG_REAL="$(readlink "$LLVM_DIR/bin/clang" 2>/dev/null || echo "clang")"
+ANGELO_CLANG_MAJOR="$(basename "$(find "$LLVM_DIR/lib/clang" -mindepth 1 -maxdepth 1 -type d | head -n 1)")"
 if [[ -z "$ANGELO_CLANG_MAJOR" ]]; then
-    echo "ERROR: Could not find resource dir under $ANGELO_LLVM/lib/clang" >&2
+    echo "ERROR: Could not find resource dir under $LLVM_DIR/lib/clang" >&2
     exit 1
 fi
 
@@ -144,15 +144,15 @@ TOOLS_TO_COPY=(
     llvm-symbolizer
 )
 for tool in "${TOOLS_TO_COPY[@]}"; do
-    if [[ -e "$ANGELO_LLVM/bin/$tool" || -L "$ANGELO_LLVM/bin/$tool" ]]; then
+    if [[ -e "$LLVM_DIR/bin/$tool" || -L "$LLVM_DIR/bin/$tool" ]]; then
         rm -f "$OUT_PREBUILT/bin/$tool"
-        cp -a "$ANGELO_LLVM/bin/$tool" "$OUT_PREBUILT/bin/$tool"
+        cp -a "$LLVM_DIR/bin/$tool" "$OUT_PREBUILT/bin/$tool"
     fi
 done
 
 # Copy shared libraries if LLVM was built with libLTO/etc.
-if [[ -d "$ANGELO_LLVM/lib" ]]; then
-    for lib in "$ANGELO_LLVM/lib"/libLTO.* "$ANGELO_LLVM/lib"/libRemarks.*; do
+if [[ -d "$LLVM_DIR/lib" ]]; then
+    for lib in "$LLVM_DIR/lib"/libLTO.* "$LLVM_DIR/lib"/libRemarks.*; do
         [[ -e "$lib" ]] || continue
         cp -a "$lib" "$OUT_PREBUILT/lib/"
     done
@@ -162,7 +162,7 @@ fi
 ANGELO_RES_OUT="$OUT_PREBUILT/lib/clang/$ANGELO_CLANG_MAJOR"
 mkdir -p "$ANGELO_RES_OUT"
 rm -rf "$ANGELO_RES_OUT/include"
-cp -a "$ANGELO_LLVM/lib/clang/$ANGELO_CLANG_MAJOR/include" "$ANGELO_RES_OUT/include"
+cp -a "$LLVM_DIR/lib/clang/$ANGELO_CLANG_MAJOR/include" "$ANGELO_RES_OUT/include"
 
 if [[ -n "$NDK_CLANG_RES_DIR" && -d "$NDK_CLANG_RES_DIR/lib" ]]; then
     if [[ "$NDK_CLANG_RES_DIR" != "$ANGELO_RES_OUT" ]]; then
@@ -198,9 +198,9 @@ PY
 fi
 
 # Record overlay metadata
-cat > "$OUTPUT_NDK/ANGELO_OVERLAY.txt" <<EOF
+cat > "$OUTPUT_NDK/TOOLCHAIN_OVERLAY.txt" <<EOF
 base_ndk=$BASE_NDK
-angelo_llvm=$ANGELO_LLVM
+llvm_dir=$LLVM_DIR
 host_tag=$HOST_TAG
 clang_major=$ANGELO_CLANG_MAJOR
 EOF

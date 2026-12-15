@@ -1,4 +1,4 @@
-name: Build & Release Angelo Toolchain
+name: Build & Release Compiler Toolchain
 
 on:
   push:
@@ -23,7 +23,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: angelo-toolchain-${{ github.ref }}
+  group: compiler-toolchain-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -91,7 +91,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: shaders-${{ matrix.platform }}
-          path: ${{ runner.temp }}/dist/angelo-shaders-*.tar.gz
+          path: ${{ runner.temp }}/dist/shaders-*.tar.gz
           retention-days: 14
 
   build-cpython:
@@ -124,7 +124,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: cpython-${{ matrix.platform }}
-          path: ${{ runner.temp }}/dist/angelo-cpython-*.tar.gz
+          path: ${{ runner.temp }}/dist/cpython-*.tar.gz
           retention-days: 14
 
   build-llvm:
@@ -165,7 +165,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: llvm-${{ matrix.platform }}
-          path: ${{ runner.temp }}/dist/angelo-llvm-*.tar.gz
+          path: ${{ runner.temp }}/dist/llvm-*.tar.gz
           retention-days: 14
 
   publish-release:
@@ -182,7 +182,7 @@ jobs:
       - name: Generate SHA256SUMS.txt and release-manifest.json
         run: |
           cd release-dist
-          sha256sum angelo-*.tar.gz | sort -k2 > SHA256SUMS.txt
+          sha256sum *.tar.gz | sort -k2 > SHA256SUMS.txt
           python3 - ../toolchain.json "${{ needs.plan.outputs.version }}" <<'PY'
           import datetime, hashlib, json, os, sys
           with open(sys.argv[1], "r", encoding="utf-8") as f:
@@ -217,6 +217,6 @@ jobs:
             gh release upload "$TAG" release-dist/* --clobber
           else
             gh release create "$TAG" release-dist/* \
-              --title "Angelo Toolchain ${TAG}" \
-              --notes "Versioned prebuilt release of Angelo Toolchain (LLVM/Clang 24 + LLD, SPIRV-Tools + SPIRV-Cross, CPython 3.13) built from pinned commits in \`toolchain.json\`."
+              --title "Compiler Toolchain ${TAG}" \
+              --notes "Versioned prebuilt release of Compiler Toolchain (LLVM/Clang 24 + LLD, SPIRV-Tools + SPIRV-Cross, CPython 3.13) built from pinned commits in \`toolchain.json\`."
           fi

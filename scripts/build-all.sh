@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build one or more Angelo Toolchain components and generate SHA256SUMS.txt + release-manifest.json.
+# Build one or more compiler-toolchain components and generate SHA256SUMS.txt + release-manifest.json.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

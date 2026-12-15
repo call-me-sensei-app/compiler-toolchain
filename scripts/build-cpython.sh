@@ -12,7 +12,7 @@ HOST_ARCH="$(detect_arch)"
 JOBS="$(cpu_count)"
 WORK_DIR="$TOOLCHAIN_ROOT/.work/cpython-${HOST_OS}-${HOST_ARCH}"
 DIST_DIR="$TOOLCHAIN_ROOT/dist"
-SRC_OVERRIDE="${ANGELO_LOCAL_CPYTHON_DIR:-}"
+SRC_OVERRIDE="${TOOLCHAIN_LOCAL_CPYTHON_DIR:-${ANGELO_LOCAL_CPYTHON_DIR:-}}"
 SEAL_BYTECODE="1"
 ENABLE_PGO="1"
 ENABLE_LTO="1"
@@ -31,7 +31,7 @@ Options:
   --jobs N            Parallel build jobs (default: $JOBS)
   --work-dir DIR      Scratch checkout & build directory (default: $WORK_DIR)
   --dist-dir DIR      Output directory for tarball + SHA256SUMS.txt (default: $DIST_DIR)
-  --prefix DIR        Install prefix (default: <work-dir>/stage/angelo-cpython-<ver>-<os>-<arch>)
+  --prefix DIR        Install prefix (default: <work-dir>/stage/cpython-<ver>-<os>-<arch>)
   --src-dir DIR       Use local cpython checkout
   --no-pgo            Skip PGO (faster dev test builds)
   --no-lto            Disable LTO
@@ -59,7 +59,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-PKG_NAME="angelo-cpython-${VERSION}-${HOST_OS}-${HOST_ARCH}"
+PKG_NAME="cpython-${VERSION}-${HOST_OS}-${HOST_ARCH}"
 STAGE_PARENT="$WORK_DIR/stage"
 PREFIX="${PREFIX:-$STAGE_PARENT/$PKG_NAME}"
 
@@ -76,7 +76,7 @@ BUILD_ARGS=(
 [[ "$ENABLE_LTO" == "0" ]] && BUILD_ARGS+=(--no-lto)
 
 rm -rf "$PREFIX"
-echo "=== Building Angelo CPython 3.13 ($PKG_NAME) ==="
+echo "=== Building CPython 3.13 ($PKG_NAME) ==="
 if [[ "$HOST_OS" == "macos" ]]; then
     "$SRC_DIR/Tools/angelo/build_macos.sh" "${BUILD_ARGS[@]}"
 else

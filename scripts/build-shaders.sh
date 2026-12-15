@@ -13,9 +13,9 @@ HOST_ARCH="$(detect_arch)"
 JOBS="$(cpu_count)"
 WORK_DIR="$TOOLCHAIN_ROOT/.work/shaders-${HOST_OS}-${HOST_ARCH}"
 DIST_DIR="$TOOLCHAIN_ROOT/dist"
-ST_OVERRIDE="${ANGELO_LOCAL_SPIRV_TOOLS_DIR:-}"
-SH_OVERRIDE="${ANGELO_LOCAL_SPIRV_HEADERS_DIR:-}"
-SC_OVERRIDE="${ANGELO_LOCAL_SPIRV_CROSS_DIR:-}"
+ST_OVERRIDE="${TOOLCHAIN_LOCAL_SPIRV_TOOLS_DIR:-${ANGELO_LOCAL_SPIRV_TOOLS_DIR:-}}"
+SH_OVERRIDE="${TOOLCHAIN_LOCAL_SPIRV_HEADERS_DIR:-${ANGELO_LOCAL_SPIRV_HEADERS_DIR:-}}"
+SC_OVERRIDE="${TOOLCHAIN_LOCAL_SPIRV_CROSS_DIR:-${ANGELO_LOCAL_SPIRV_CROSS_DIR:-}}"
 USE_CCACHE="0"
 SKIP_PACKAGE="0"
 PREFIX=""
@@ -24,7 +24,7 @@ usage() {
     cat <<EOF
 Usage: $0 [options]
 
-Build and package Angelo's SPIRV-Tools (spirv-opt/val/as/dis + SDK libs/headers)
+Build and package our SPIRV-Tools (spirv-opt/val/as/dis + SDK libs/headers)
 and SPIRV-Cross (spirv-cross CLI + SDK libs/headers).
 
 Options:
@@ -32,7 +32,7 @@ Options:
   --jobs N                Parallel build jobs (default: $JOBS)
   --work-dir DIR          Scratch checkout & build directory (default: $WORK_DIR)
   --dist-dir DIR          Output directory for tarball + SHA256SUMS.txt (default: $DIST_DIR)
-  --prefix DIR            Install prefix (default: <work-dir>/stage/angelo-shaders-<ver>-<os>-<arch>)
+  --prefix DIR            Install prefix (default: <work-dir>/stage/shaders-<ver>-<os>-<arch>)
   --spirv-tools-dir DIR   Use local SPIRV-Tools checkout
   --spirv-headers-dir DIR Use local SPIRV-Headers checkout
   --spirv-cross-dir DIR   Use local SPIRV-Cross checkout
@@ -60,7 +60,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-PKG_NAME="angelo-shaders-${VERSION}-${HOST_OS}-${HOST_ARCH}"
+PKG_NAME="shaders-${VERSION}-${HOST_OS}-${HOST_ARCH}"
 STAGE_PARENT="$WORK_DIR/stage"
 PREFIX="${PREFIX:-$STAGE_PARENT/$PKG_NAME}"
 

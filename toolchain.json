@@ -1,6 +1,6 @@
 {
   "version": "2026.12.1",
-  "release_repo": "call-me-sensei-app/angelo-toolchain",
+  "release_repo": "call-me-sensei-app/compiler-toolchain",
   "components": {
     "llvm": {
       "repo": "https://github.com/call-me-sensei-app/llvm-project.git",

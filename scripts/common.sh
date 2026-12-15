@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared utilities for call-me-sensei-app/angelo-toolchain scripts.
+# Shared utilities for call-me-sensei-app/compiler-toolchain scripts.
 set -euo pipefail
 
 TOOLCHAIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -127,7 +127,7 @@ with open(sys.argv[1], "r", encoding="utf-8") as f:
     pins = json.load(f)
 out_path, comp, ver, os_name, arch, extra_raw = sys.argv[2:8]
 info = {
-    "toolchain": "angelo-toolchain",
+    "toolchain": "compiler-toolchain",
     "component": comp,
     "version": ver,
     "host_os": os_name,
@@ -170,7 +170,7 @@ update_sha256sums() {
         rm -f SHA256SUMS.txt
         local files=()
         shopt -s nullglob
-        for f in angelo-*.tar.gz; do
+        for f in *.tar.gz; do
             files+=("$f")
         done
         if [[ ${#files[@]} -gt 0 ]]; then

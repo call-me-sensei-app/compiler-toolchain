@@ -13,7 +13,7 @@ JOBS="$(cpu_count)"
 TARGETS="AArch64;X86;ARM"
 WORK_DIR="$TOOLCHAIN_ROOT/.work/llvm-${HOST_OS}-${HOST_ARCH}"
 DIST_DIR="$TOOLCHAIN_ROOT/dist"
-SRC_OVERRIDE="${ANGELO_LOCAL_LLVM_DIR:-}"
+SRC_OVERRIDE="${TOOLCHAIN_LOCAL_LLVM_DIR:-${ANGELO_LOCAL_LLVM_DIR:-}}"
 USE_CCACHE="0"
 SKIP_PACKAGE="0"
 PREFIX=""
@@ -30,7 +30,7 @@ Options:
   --jobs N            Parallel build jobs (default: $JOBS)
   --work-dir DIR      Scratch checkout & build directory (default: $WORK_DIR)
   --dist-dir DIR      Output directory for tarball + SHA256SUMS.txt (default: $DIST_DIR)
-  --prefix DIR        Install prefix (default: <work-dir>/stage/angelo-llvm-<ver>-<os>-<arch>)
+  --prefix DIR        Install prefix (default: <work-dir>/stage/llvm-<ver>-<os>-<arch>)
   --src-dir DIR       Use an existing local llvm-project checkout instead of cloning
   --ccache            Enable ccache launcher if ccache is installed
   --skip-package      Install into --prefix without creating a .tar.gz tarball
@@ -55,7 +55,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-PKG_NAME="angelo-llvm-${VERSION}-${HOST_OS}-${HOST_ARCH}"
+PKG_NAME="llvm-${VERSION}-${HOST_OS}-${HOST_ARCH}"
 STAGE_PARENT="$WORK_DIR/stage"
 PREFIX="${PREFIX:-$STAGE_PARENT/$PKG_NAME}"
 BUILD_DIR="$WORK_DIR/build"
@@ -83,7 +83,7 @@ CMAKE_ARGS=(
     -DCLANG_ENABLE_CIR=OFF
     -DCLANG_ENABLE_OBJC_REWRITER=OFF
     -DCLANG_ENABLE_STATIC_ANALYZER=OFF
-    -DCLANG_VENDOR="Angelo Toolchain ${VERSION}"
+    -DCLANG_VENDOR="Compiler Toolchain ${VERSION}"
 )
 
 if [[ "$HOST_OS" == "macos" ]]; then
@@ -97,7 +97,7 @@ if [[ "$USE_CCACHE" == "1" ]] && command -v ccache >/dev/null 2>&1; then
     )
 fi
 
-echo "=== Configuring Angelo LLVM/Clang/LLD ($PKG_NAME, targets=$TARGETS) ==="
+echo "=== Configuring LLVM/Clang/LLD ($PKG_NAME, targets=$TARGETS) ==="
 cmake "${CMAKE_ARGS[@]}"
 
 echo "=== Building & installing stripped distribution (jobs=$JOBS) ==="

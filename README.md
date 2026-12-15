@@ -1,8 +1,8 @@
-# Angelo Toolchain (`call-me-sensei-app/angelo-toolchain`)
+# Compiler Toolchain (`call-me-sensei-app/compiler-toolchain`)
 
 Unified build, packaging, versioning, and distribution repo for our four high-performance, upstream-tracked open-source runtime and compiler forks — built for **Angelo** and **UE 5.9**, and usable by any Python, C++, or mobile graphics developer.
 
-Instead of rebuilding LLVM/Clang, LLD, SPIRV-Tools, SPIRV-Cross, and CPython on every developer laptop or CI runner, `angelo-toolchain` pins exact tested commits in [`toolchain.json`](toolchain.json), builds verified prebuilt tarballs via GitHub Actions, and installs them in seconds via [`scripts/install.sh`](scripts/install.sh).
+Instead of rebuilding LLVM/Clang, LLD, SPIRV-Tools, SPIRV-Cross, and CPython on every developer laptop or CI runner, `compiler-toolchain` pins exact tested commits in [`toolchain.json`](toolchain.json), builds verified prebuilt tarballs via GitHub Actions, and installs them in seconds via [`scripts/install.sh`](scripts/install.sh).
 
 ---
 
@@ -22,18 +22,18 @@ Instead of rebuilding LLVM/Clang, LLD, SPIRV-Tools, SPIRV-Cross, and CPython on 
 Install all components (or any subset) from a published GitHub Release with automatic SHA-256 verification:
 
 ```bash
-# Install all components into ~/.angelo-toolchain
-./scripts/install.sh --version v2026.12.1 --components llvm,shaders,cpython --prefix ~/.angelo-toolchain
-source ~/.angelo-toolchain/env.sh
+# Install all components (e.g. for Angelo) into ~/.compiler-toolchain
+./scripts/install.sh --version v2026.12.1 --components llvm,shaders,cpython --prefix ~/.compiler-toolchain
+source ~/.compiler-toolchain/env.sh
 
-# Or install only what a specific job needs (e.g. shaders + llvm for mobile CI):
-./scripts/install.sh --version v2026.12.1 --components llvm,shaders --prefix "$RUNNER_TEMP/angelo-toolchain"
+# Or install only C++ + shaders (e.g. for UE 5.9 / mobile CI):
+./scripts/install.sh --version v2026.12.1 --components llvm,shaders --prefix "$RUNNER_TEMP/compiler-toolchain"
 ```
 
 Or run directly via `curl` in CI without cloning this repo:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/call-me-sensei-app/angelo-toolchain/main/scripts/install.sh \
-  | bash -s -- --version v2026.12.1 --components llvm,shaders --prefix "$HOME/.angelo-toolchain"
+curl -fsSL https://raw.githubusercontent.com/call-me-sensei-app/compiler-toolchain/main/scripts/install.sh \
+  | bash -s -- --version v2026.12.1 --components llvm,shaders --prefix "$HOME/.compiler-toolchain"
 ```
 
 ---
@@ -49,12 +49,12 @@ Non-destructively creates an Android NDK copy/symlink overlay that swaps in Ange
 ```bash
 ./scripts/overlay-android-ndk.sh \
   --base-ndk "$ANDROID_HOME/ndk/27.2.12479018" \
-  --angelo-llvm "$HOME/.angelo-toolchain/llvm" \
-  --output "$HOME/android-ndk-angelo" \
+  --llvm "$HOME/.compiler-toolchain/llvm" \
+  --output "$HOME/android-ndk-custom" \
   --symlink
 
-export NDKROOT="$HOME/android-ndk-angelo"
-export ANDROID_NDK_ROOT="$HOME/android-ndk-angelo"
+export NDKROOT="$HOME/android-ndk-custom"
+export ANDROID_NDK_ROOT="$HOME/android-ndk-custom"
 ```
 
 ---
@@ -73,7 +73,7 @@ Each script reads its exact pinned commit from [`toolchain.json`](toolchain.json
 ./scripts/build-llvm.sh --ccache        # Clang 24 + LLD + core binutils (stripped distribution)
 ```
 
-Local checkouts can be passed directly (skipping fresh clones) via `--src-dir` / `--spirv-tools-dir` / `--spirv-cross-dir` or environment variables (`ANGELO_LOCAL_LLVM_DIR`, `ANGELO_LOCAL_SPIRV_TOOLS_DIR`, `ANGELO_LOCAL_SPIRV_CROSS_DIR`, `ANGELO_LOCAL_CPYTHON_DIR`).
+Local checkouts can be passed directly (skipping fresh clones) via `--src-dir` / `--spirv-tools-dir` / `--spirv-cross-dir` or environment variables (`TOOLCHAIN_LOCAL_LLVM_DIR`, `TOOLCHAIN_LOCAL_SPIRV_TOOLS_DIR`, `TOOLCHAIN_LOCAL_SPIRV_CROSS_DIR`, `TOOLCHAIN_LOCAL_CPYTHON_DIR`).
 
 ---
 
