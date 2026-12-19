@@ -197,12 +197,19 @@ PY
     done < <(find "$OUT_PREBUILT/bin" -maxdepth 1 -type f -name '*-linux-android*-clang*' -print0)
 fi
 
+# Detect static/linked zstd debug-section compression support in the overlaid Clang
+ANGELO_ZSTD="0"
+if echo 'int _z(int x){return x+1;}' | "$OUT_PREBUILT/bin/clang++" -x c -g -gz=zstd -Werror=debug-compression-unavailable -c - -o /dev/null 2>/dev/null; then
+    ANGELO_ZSTD="1"
+fi
+
 # Record overlay metadata
 cat > "$OUTPUT_NDK/TOOLCHAIN_OVERLAY.txt" <<EOF
 base_ndk=$BASE_NDK
 llvm_dir=$LLVM_DIR
 host_tag=$HOST_TAG
 clang_major=$ANGELO_CLANG_MAJOR
+zstd=$ANGELO_ZSTD
 EOF
 
 echo "=== Verifying overlaid NDK ==="

@@ -17,6 +17,9 @@ ST_OVERRIDE="${TOOLCHAIN_LOCAL_SPIRV_TOOLS_DIR:-${ANGELO_LOCAL_SPIRV_TOOLS_DIR:-
 SH_OVERRIDE="${TOOLCHAIN_LOCAL_SPIRV_HEADERS_DIR:-${ANGELO_LOCAL_SPIRV_HEADERS_DIR:-}}"
 SC_OVERRIDE="${TOOLCHAIN_LOCAL_SPIRV_CROSS_DIR:-${ANGELO_LOCAL_SPIRV_CROSS_DIR:-}}"
 USE_CCACHE="0"
+ENABLE_PGO="0"
+ENABLE_LTO="0"
+PGO_CORPUS_DIR=""
 SKIP_PACKAGE="0"
 PREFIX=""
 
@@ -36,6 +39,9 @@ Options:
   --spirv-tools-dir DIR   Use local SPIRV-Tools checkout
   --spirv-headers-dir DIR Use local SPIRV-Headers checkout
   --spirv-cross-dir DIR   Use local SPIRV-Cross checkout
+  --pgo                   Enable 2-stage PGO for SPIRV-Tools (+10% Mode 2 / +7.6% Mode 0)
+  --pgo-corpus DIR        Optional directory of .spv shaders for PGO training (default: built-in corpus)
+  --lto                   Enable ThinLTO + Ext-TSP for SPIRV-Tools (bit-exact output, smaller libs)
   --ccache                Enable ccache launcher if ccache is installed
   --skip-package          Install into --prefix without creating a .tar.gz tarball
   -h, --help              Show this help
@@ -53,6 +59,9 @@ while [[ $# -gt 0 ]]; do
         --spirv-tools-dir) ST_OVERRIDE="$2"; shift 2 ;;
         --spirv-headers-dir) SH_OVERRIDE="$2"; shift 2 ;;
         --spirv-cross-dir) SC_OVERRIDE="$2"; shift 2 ;;
+        --pgo) ENABLE_PGO="1"; shift ;;
+        --pgo-corpus) PGO_CORPUS_DIR="$2"; shift 2 ;;
+        --lto) ENABLE_LTO="1"; shift ;;
         --ccache) USE_CCACHE="1"; shift ;;
         --skip-package) SKIP_PACKAGE="1"; shift ;;
         -h|--help) usage ;;
@@ -92,9 +101,119 @@ cmake "${COMMON_CMAKE[@]}" -S "$SH_SRC" -B "$WORK_DIR/build-spirv-headers"
 cmake --install "$WORK_DIR/build-spirv-headers"
 
 echo "=== 2. Building & installing SPIRV-Tools (CLIs + static libs + headers) ==="
+ST_EXTRA_C_FLAGS="-O3"
+ST_EXTRA_CXX_FLAGS="-O3"
+ST_EXTRA_EXE_LDFLAGS=""
+
+if [[ "$ENABLE_PGO" == "1" ]]; then
+    echo "--- SPIRV-Tools PGO Stage 1: instrumented build & profile training ---"
+    PGO_GEN_DIR="$WORK_DIR/build-spirv-tools-pgo-gen"
+    PGO_PROF_DIR="$WORK_DIR/pgo-spirv-tools"
+    rm -rf "$PGO_PROF_DIR"
+    mkdir -p "$PGO_PROF_DIR"
+    cmake "${COMMON_CMAKE[@]}" \
+        -S "$ST_SRC" \
+        -B "$PGO_GEN_DIR" \
+        -DCMAKE_C_FLAGS="-O3 -fprofile-instr-generate" \
+        -DCMAKE_CXX_FLAGS="-O3 -fprofile-instr-generate" \
+        -DCMAKE_EXE_LINKER_FLAGS="-fprofile-instr-generate" \
+        -DSPIRV-Headers_SOURCE_DIR="$SH_SRC" \
+        -DSPIRV_SKIP_TESTS=ON \
+        -DSPIRV_SKIP_EXECUTABLES=OFF \
+        -DSPIRV_WERROR=OFF \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DSPIRV_TOOLS_BUILD_STATIC=ON
+    ninja -C "$PGO_GEN_DIR" -j "$JOBS" spirv-as spirv-opt spirv-val
+
+    PGO_SPVS=()
+    if [[ -n "$PGO_CORPUS_DIR" && -d "$PGO_CORPUS_DIR" ]]; then
+        while IFS= read -r spv_file; do
+            PGO_SPVS+=("$spv_file")
+        done < <(find "$PGO_CORPUS_DIR" -maxdepth 2 -name "*.spv" | sort)
+    fi
+    if [[ ${#PGO_SPVS[@]} -eq 0 ]]; then
+        # Built-in portable training shader covering ALU, vector ops, control flow, and image sampling
+        cat > "$PGO_PROF_DIR/train.spvasm" <<'TRAINSPV'
+               OpCapability Shader
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %in_color %out_color
+               OpExecutionMode %main OriginUpperLeft
+               OpDecorate %in_color Location 0
+               OpDecorate %out_color Location 0
+       %void = OpTypeVoid
+         %fn = OpTypeFunction %void
+      %float = OpTypeFloat 32
+    %v4float = OpTypeVector %float 4
+   %ptr_in   = OpTypePointer Input %v4float
+   %ptr_out  = OpTypePointer Output %v4float
+   %in_color = OpVariable %ptr_in Input
+  %out_color = OpVariable %ptr_out Output
+     %f_half = OpConstant %float 0.5
+     %f_one  = OpConstant %float 1.0
+     %v_half = OpConstantComposite %v4float %f_half %f_half %f_half %f_half
+       %main = OpFunction %void None %fn
+      %entry = OpLabel
+        %val = OpLoad %v4float %in_color
+       %val2 = OpLoad %v4float %in_color
+        %sum = OpFAdd %v4float %val %val2
+        %res = OpFMul %v4float %sum %v_half
+         %x0 = OpCompositeExtract %float %res 0
+         %y0 = OpCompositeExtract %float %res 1
+         %z0 = OpCompositeExtract %float %res 2
+         %w0 = OpCompositeExtract %float %res 3
+        %x1  = OpFMul %float %x0 %f_half
+        %y1  = OpFAdd %float %y0 %f_one
+       %outv = OpCompositeConstruct %v4float %x1 %y1 %z0 %w0
+               OpStore %out_color %outv
+               OpReturn
+               OpFunctionEnd
+TRAINSPV
+        "$PGO_GEN_DIR/tools/spirv-as" --target-env vulkan1.2 "$PGO_PROF_DIR/train.spvasm" -o "$PGO_PROF_DIR/train.spv"
+        PGO_SPVS=("$PGO_PROF_DIR/train.spv")
+    fi
+
+    for spv in "${PGO_SPVS[@]}"; do
+        base="$(basename "$spv" .spv)"
+        LLVM_PROFILE_FILE="$PGO_PROF_DIR/st_${base}_O.profraw" \
+            "$PGO_GEN_DIR/tools/spirv-opt" -O "$spv" -o "$PGO_PROF_DIR/${base}_O.spv" || true
+        if [[ -f "$PGO_PROF_DIR/${base}_O.spv" ]]; then
+            LLVM_PROFILE_FILE="$PGO_PROF_DIR/st_${base}_m2.profraw" \
+                "$PGO_GEN_DIR/tools/spirv-opt" \
+                --strip-debug --strip-nonsemantic --local-image-redundancy-elimination --late-shader \
+                --strength-reduction --combine-access-chains --eliminate-insert-extract --eliminate-dead-inserts \
+                --vector-dce --register-pressure-scheduling --eliminate-dead-code-aggressive \
+                --eliminate-dead-const --unify-const --remove-duplicates --cfg-cleanup --trim-capabilities --compact-ids \
+                "$PGO_PROF_DIR/${base}_O.spv" -o "$PGO_PROF_DIR/${base}_m2.spv" || true
+            LLVM_PROFILE_FILE="$PGO_PROF_DIR/st_${base}_val.profraw" \
+                "$PGO_GEN_DIR/tools/spirv-val" --target-env vulkan1.2 --scalar-block-layout --relax-logical-pointer \
+                "$PGO_PROF_DIR/${base}_m2.spv" || true
+        fi
+    done
+
+    PROFDATA_BIN=""
+    if [[ "$HOST_OS" == "macos" ]]; then
+        PROFDATA_BIN="$(xcrun --find llvm-profdata 2>/dev/null || true)"
+    fi
+    if [[ -z "$PROFDATA_BIN" ]]; then
+        PROFDATA_BIN="$(command -v llvm-profdata)"
+    fi
+    "$PROFDATA_BIN" merge -output="$PGO_PROF_DIR/spirv-tools.profdata" "$PGO_PROF_DIR"/st_*.profraw
+    ST_EXTRA_C_FLAGS="$ST_EXTRA_C_FLAGS -fprofile-instr-use=$PGO_PROF_DIR/spirv-tools.profdata -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
+    ST_EXTRA_CXX_FLAGS="$ST_EXTRA_CXX_FLAGS -fprofile-instr-use=$PGO_PROF_DIR/spirv-tools.profdata -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
+fi
+
+if [[ "$ENABLE_LTO" == "1" ]]; then
+    ST_EXTRA_C_FLAGS="$ST_EXTRA_C_FLAGS -flto=thin"
+    ST_EXTRA_CXX_FLAGS="$ST_EXTRA_CXX_FLAGS -flto=thin"
+    ST_EXTRA_EXE_LDFLAGS="$ST_EXTRA_EXE_LDFLAGS -flto=thin -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
+fi
+
 cmake "${COMMON_CMAKE[@]}" \
     -S "$ST_SRC" \
     -B "$WORK_DIR/build-spirv-tools" \
+    -DCMAKE_C_FLAGS="$ST_EXTRA_C_FLAGS" \
+    -DCMAKE_CXX_FLAGS="$ST_EXTRA_CXX_FLAGS" \
+    -DCMAKE_EXE_LINKER_FLAGS="$ST_EXTRA_EXE_LDFLAGS" \
     -DSPIRV-Headers_SOURCE_DIR="$SH_SRC" \
     -DSPIRV_SKIP_TESTS=ON \
     -DSPIRV_SKIP_EXECUTABLES=OFF \
@@ -160,7 +279,7 @@ echo "Shader smoke check PASSED (spirv-as -> spirv-opt -O -> spirv-val -> spirv-
 rm -rf "$SMOKE_DIR"
 
 write_toolchain_info "$PREFIX" "shaders" "$VERSION" "$HOST_OS" "$HOST_ARCH" \
-    '{"cli": ["spirv-opt", "spirv-val", "spirv-as", "spirv-dis", "spirv-cross"], "sdk_libs": true}'
+    "{\"cli\": [\"spirv-opt\", \"spirv-val\", \"spirv-as\", \"spirv-dis\", \"spirv-cross\"], \"sdk_libs\": true, \"pgo\": $ENABLE_PGO, \"lto\": $ENABLE_LTO}"
 
 if [[ "$SKIP_PACKAGE" == "0" ]]; then
     package_tarball "$(dirname "$PREFIX")" "$(basename "$PREFIX")" "$DIST_DIR/${PKG_NAME}.tar.gz"

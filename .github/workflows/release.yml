@@ -81,7 +81,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install ninja
+        run: brew install ninja zstd
       - name: Build & verify SPIRV-Tools + SPIRV-Cross
         run: |
           ./scripts/build-shaders.sh \
@@ -151,10 +151,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build lld python3 zlib1g-dev
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build lld python3 zlib1g-dev libzstd-dev
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
-        run: brew install ninja
+        run: brew install ninja zstd
       - name: Build & verify LLVM/Clang 24 + LLD
         run: |
           ./scripts/build-llvm.sh \

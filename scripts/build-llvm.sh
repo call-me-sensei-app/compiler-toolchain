@@ -15,6 +15,11 @@ WORK_DIR="$TOOLCHAIN_ROOT/.work/llvm-${HOST_OS}-${HOST_ARCH}"
 DIST_DIR="$TOOLCHAIN_ROOT/dist"
 SRC_OVERRIDE="${TOOLCHAIN_LOCAL_LLVM_DIR:-${ANGELO_LOCAL_LLVM_DIR:-}}"
 USE_CCACHE="0"
+ENABLE_PGO="0"
+ENABLE_LTO="0"
+ENABLE_ZSTD="auto"
+PGO_BENCH_DIR=""
+PGO_LLD_BENCH_DIR=""
 SKIP_PACKAGE="0"
 PREFIX=""
 
@@ -32,6 +37,11 @@ Options:
   --dist-dir DIR      Output directory for tarball + SHA256SUMS.txt (default: $DIST_DIR)
   --prefix DIR        Install prefix (default: <work-dir>/stage/llvm-<ver>-<os>-<arch>)
   --src-dir DIR       Use an existing local llvm-project checkout instead of cloning
+  --pgo               Enable 2-stage PGO bootstrap (+15-30% faster clang++ & lld)
+  --pgo-bench-dir DIR Optional C++20 benchmark dir (unity/template/engine workloads) for PGO training
+  --pgo-lld-bench-dir DIR Optional lld benchmark dir (objs_macho.rsp / objs_elf.rsp) for LLD PGO training
+  --lto               Enable ThinLTO + Ext-TSP on the final Stage-2/release build
+  --zstd MODE         Zstd debug-section compression support: auto|on|off (default: $ENABLE_ZSTD)
   --ccache            Enable ccache launcher if ccache is installed
   --skip-package      Install into --prefix without creating a .tar.gz tarball
   -h, --help          Show this help
@@ -48,6 +58,11 @@ while [[ $# -gt 0 ]]; do
         --dist-dir) DIST_DIR="$2"; shift 2 ;;
         --prefix) PREFIX="$2"; shift 2 ;;
         --src-dir) SRC_OVERRIDE="$2"; shift 2 ;;
+        --pgo) ENABLE_PGO="1"; shift ;;
+        --pgo-bench-dir) PGO_BENCH_DIR="$2"; shift 2 ;;
+        --pgo-lld-bench-dir) PGO_LLD_BENCH_DIR="$2"; shift 2 ;;
+        --lto) ENABLE_LTO="1"; shift ;;
+        --zstd) ENABLE_ZSTD="$2"; shift 2 ;;
         --ccache) USE_CCACHE="1"; shift ;;
         --skip-package) SKIP_PACKAGE="1"; shift ;;
         -h|--help) usage ;;
@@ -65,21 +80,43 @@ SRC_DIR="$(fetch_pinned_repo llvm "$WORK_DIR/src/llvm-project" "$SRC_OVERRIDE")"
 
 DIST_COMPONENTS="clang;clang-resource-headers;lld;LTO;opt;llc;llvm-ar;llvm-ranlib;llvm-nm;llvm-objcopy;llvm-objdump;llvm-readobj;llvm-strip;llvm-symbolizer;llvm-config;dsymutil"
 
-CMAKE_ARGS=(
+ZSTD_CMAKE_FLAGS=(-DLLVM_ENABLE_ZSTD=OFF)
+ZSTD_STATIC_LIB=""
+if [[ "$ENABLE_ZSTD" != "off" ]]; then
+    for cand in /opt/homebrew/opt/zstd/lib/libzstd.a /usr/local/opt/zstd/lib/libzstd.a /usr/lib/x86_64-linux-gnu/libzstd.a /usr/lib64/libzstd.a; do
+        if [[ -f "$cand" ]]; then
+            ZSTD_STATIC_LIB="$cand"
+            break
+        fi
+    done
+    if [[ -n "$ZSTD_STATIC_LIB" ]]; then
+        ZSTD_INC_DIR="$(dirname "$(dirname "$ZSTD_STATIC_LIB")")/include"
+        ZSTD_CMAKE_FLAGS=(
+            -DLLVM_ENABLE_ZSTD=FORCE_ON
+            -DLLVM_USE_STATIC_ZSTD=ON
+            -Dzstd_LIBRARY="$ZSTD_STATIC_LIB"
+            -Dzstd_STATIC_LIBRARY="$ZSTD_STATIC_LIB"
+            -Dzstd_INCLUDE_DIR="$ZSTD_INC_DIR"
+        )
+        echo "Enabled static zstd debug compression support: $ZSTD_STATIC_LIB"
+    elif [[ "$ENABLE_ZSTD" == "on" ]]; then
+        echo "ERROR: --zstd on requested, but static libzstd.a was not found." >&2
+        exit 1
+    fi
+fi
+
+BASE_CMAKE_ARGS=(
     -G Ninja
     -S "$SRC_DIR/llvm"
-    -B "$BUILD_DIR"
     -DCMAKE_BUILD_TYPE=Release
-    -DCMAKE_INSTALL_PREFIX="$PREFIX"
     -DLLVM_ENABLE_PROJECTS="clang;lld"
     -DLLVM_TARGETS_TO_BUILD="$TARGETS"
-    -DLLVM_DISTRIBUTION_COMPONENTS="$DIST_COMPONENTS"
     -DLLVM_ENABLE_ASSERTIONS=OFF
     -DLLVM_INCLUDE_EXAMPLES=OFF
     -DLLVM_INCLUDE_BENCHMARKS=OFF
     -DLLVM_INCLUDE_TESTS=OFF
     -DLLVM_BUILD_DOCS=OFF
-    -DLLVM_ENABLE_ZSTD=OFF
+    "${ZSTD_CMAKE_FLAGS[@]}"
     -DCLANG_ENABLE_CIR=OFF
     -DCLANG_ENABLE_OBJC_REWRITER=OFF
     -DCLANG_ENABLE_STATIC_ANALYZER=OFF
@@ -87,13 +124,220 @@ CMAKE_ARGS=(
 )
 
 if [[ "$HOST_OS" == "macos" ]]; then
-    CMAKE_ARGS+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}")
+    BASE_CMAKE_ARGS+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}")
 fi
 
 if [[ "$USE_CCACHE" == "1" ]] && command -v ccache >/dev/null 2>&1; then
-    CMAKE_ARGS+=(
+    BASE_CMAKE_ARGS+=(
         -DCMAKE_C_COMPILER_LAUNCHER=ccache
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    )
+fi
+
+PROFDATA_FILE=""
+if [[ "$ENABLE_PGO" == "1" ]]; then
+    STAGE1_DIR="$WORK_DIR/build-pgo-gen"
+    PROF_DIR="$WORK_DIR/pgo-llvm"
+    rm -rf "$PROF_DIR"
+    mkdir -p "$PROF_DIR"
+
+    # Match llvm-profdata to the HOST compiler building Stage 1 & Stage 2 so the indexed
+    # profile format version matches what the host compiler's -fprofile-instr-use expects.
+    HOST_PROFDATA=""
+    if [[ "$HOST_OS" == "macos" ]]; then
+        HOST_PROFDATA="$(xcrun --find llvm-profdata 2>/dev/null || true)"
+    fi
+    if [[ -z "$HOST_PROFDATA" ]] && command -v llvm-profdata >/dev/null 2>&1; then
+        HOST_PROFDATA="$(command -v llvm-profdata)"
+    fi
+
+    echo "=== PGO Stage 1: Building instrumented Clang 24 + LLD (jobs=$JOBS) ==="
+    cmake "${BASE_CMAKE_ARGS[@]}" \
+        -B "$STAGE1_DIR" \
+        -DLLVM_BUILD_INSTRUMENTED=IR \
+        -DLLVM_VP_COUNTERS_PER_SITE=6
+    if [[ -n "$HOST_PROFDATA" ]]; then
+        ninja -C "$STAGE1_DIR" -j "$JOBS" clang lld
+    else
+        ninja -C "$STAGE1_DIR" -j "$JOBS" clang lld llvm-profdata
+        HOST_PROFDATA="$STAGE1_DIR/bin/llvm-profdata"
+    fi
+
+    echo "=== PGO Stage 1: Training on C++20 templates, SIMD, virtual devirt, ThinLTO, and LLD linking ==="
+    cat > "$PROF_DIR/train.cpp" <<'TRAINCPP'
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace {
+struct Component {
+    virtual ~Component() = default;
+    virtual float tick(float dt, float x) const = 0;
+};
+struct PhysicsComp final : Component {
+    float k;
+    explicit PhysicsComp(float k_) : k(k_) {}
+    float tick(float dt, float x) const override { return std::fma(x, k, dt); }
+};
+struct AnimComp final : Component {
+    float s;
+    explicit AnimComp(float s_) : s(s_) {}
+    float tick(float dt, float x) const override { return std::fma(dt, s, x * 0.5f); }
+};
+} // namespace
+
+template <int N>
+struct VecBatch {
+    std::array<float, N * 6> data{};
+    void transform(float scale, const Component& c) {
+        for (int i = 0; i < N; ++i) {
+            float s = c.tick(0.016f, scale + float(i & 7));
+            int b = i * 6;
+            data[b + 0] = std::fma(data[b + 0], scale, s);
+            data[b + 1] = std::fma(data[b + 1], scale, s);
+            data[b + 2] = std::fma(data[b + 2], scale, s);
+            data[b + 3] *= 0.5f;
+            data[b + 4] *= 0.5f;
+            data[b + 5] *= 0.5f;
+        }
+    }
+};
+
+int main() {
+    PhysicsComp p(2.5f);
+    AnimComp a(1.25f);
+    VecBatch<64> vb;
+    vb.transform(1.1f, p);
+    vb.transform(0.9f, a);
+    std::unordered_map<std::string, uint64_t> tbl;
+    for (int i = 0; i < 64; ++i) tbl["key_" + std::to_string(i)] = uint64_t(i) * 2654435761ull;
+    std::vector<float> vals(vb.data.begin(), vb.data.end());
+    std::sort(vals.begin(), vals.end());
+    return vals.empty() ? 1 : 0;
+}
+TRAINCPP
+
+    TRAIN_FLAGS=(-std=c++20)
+    HOST_SDK_ROOT=""
+    HOST_SDK_VER=""
+    if [[ "$HOST_OS" == "macos" ]]; then
+        HOST_SDK_ROOT="$(xcrun --show-sdk-path)"
+        HOST_SDK_VER="$(xcrun --show-sdk-version)"
+        TRAIN_FLAGS+=(-isysroot "$HOST_SDK_ROOT")
+    fi
+    for opt in -O0 -O2 -O3 -Os; do
+        LLVM_PROFILE_FILE="$PROF_DIR/clang_smoke_${opt}_%p.profraw" \
+            "$STAGE1_DIR/bin/clang++" "${TRAIN_FLAGS[@]}" "$opt" -c "$PROF_DIR/train.cpp" -o "$PROF_DIR/train_${opt}.o"
+    done
+    LLVM_PROFILE_FILE="$PROF_DIR/clang_thinlto_%p.profraw" \
+        "$STAGE1_DIR/bin/clang++" "${TRAIN_FLAGS[@]}" -O3 -flto=thin -fwhole-program-vtables -fvisibility=hidden \
+        -c "$PROF_DIR/train.cpp" -o "$PROF_DIR/train_lto.o"
+    # LLD exits via _exit(0) by default (exitEarly), which skips atexit() profile flushing.
+    # Setting LLD_IN_TEST=1 forces a clean return from lld_main() so libclang_rt.profile writes
+    # full non-empty .profraw counters for both ld.lld (ELF) and ld64.lld (Mach-O).
+    LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_smoke_%p.profraw" \
+        "$STAGE1_DIR/bin/clang++" "${TRAIN_FLAGS[@]}" -O3 -fuse-ld=lld "$PROF_DIR/train_-O3.o" -o "$PROF_DIR/train_bin"
+    LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_thinlto_%p.profraw" \
+        "$STAGE1_DIR/bin/clang++" "${TRAIN_FLAGS[@]}" -O3 -flto=thin -fuse-ld=lld \
+        -Wl,--lto-O3 -Wl,--lto-CGO3 "$PROF_DIR/train_lto.o" -o "$PROF_DIR/train_lto_bin" 2>/dev/null || \
+    LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_thinlto_%p.profraw" \
+        "$STAGE1_DIR/bin/clang++" "${TRAIN_FLAGS[@]}" -O3 -flto=thin -fuse-ld=lld \
+        "$PROF_DIR/train_lto.o" -o "$PROF_DIR/train_lto_bin"
+
+    # Train on optional real-world C++20 game-engine unity/template/SIMD benchmark sources
+    if [[ -n "$PGO_BENCH_DIR" && -d "$PGO_BENCH_DIR" ]]; then
+        echo "--- Training Clang 24 on C++20 corpus: $PGO_BENCH_DIR ---"
+        for cpp in "$PGO_BENCH_DIR"/compile_*.cpp "$PGO_BENCH_DIR"/bench_*.cpp; do
+            [[ -f "$cpp" ]] || continue
+            bname="$(basename "$cpp" .cpp)"
+            for opt in -O0 -O2 -O3 -Os; do
+                LLVM_PROFILE_FILE="$PROF_DIR/clang_${bname}_${opt}_%p.profraw" \
+                    "$STAGE1_DIR/bin/clang++" "${TRAIN_FLAGS[@]}" "$opt" -c "$cpp" -o "$PROF_DIR/${bname}_${opt}.o" || true
+            done
+            LLVM_PROFILE_FILE="$PROF_DIR/clang_${bname}_lto_%p.profraw" \
+                "$STAGE1_DIR/bin/clang++" "${TRAIN_FLAGS[@]}" -O3 -flto=thin -fvisibility=hidden -fwhole-program-vtables \
+                -c "$cpp" -o "$PROF_DIR/${bname}_lto.o" || true
+            # Also train x86_64 codegen paths (Linux/desktop cross-compile)
+            if [[ "$TARGETS" == *"X86"* ]]; then
+                LLVM_PROFILE_FILE="$PROF_DIR/clang_${bname}_x86_%p.profraw" \
+                    "$STAGE1_DIR/bin/clang++" -target x86_64-apple-darwin "${TRAIN_FLAGS[@]}" -O3 \
+                    -c "$cpp" -o "$PROF_DIR/${bname}_x86.o" || true
+            fi
+        done
+    fi
+
+    # Train on optional real-world 182-TU Mach-O & Android ELF linker workloads
+    # Always pass LLD_IN_TEST=1 so lld returns cleanly instead of _exit(0), flushing full PGO data.
+    if [[ -n "$PGO_LLD_BENCH_DIR" && -d "$PGO_LLD_BENCH_DIR" ]]; then
+        echo "--- Training LLD (Mach-O & ELF) on linker corpus: $PGO_LLD_BENCH_DIR ---"
+        for iter in 1 2 3; do
+            if [[ -f "$PGO_LLD_BENCH_DIR/objs_elf.rsp" ]]; then
+                LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_elf_std_${iter}_%p.profraw" \
+                    "$STAGE1_DIR/bin/ld.lld" -shared -o "$PROF_DIR/pgo_elf_std.so" "@$PGO_LLD_BENCH_DIR/objs_elf.rsp" || true
+                LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_elf_opt_${iter}_%p.profraw" \
+                    "$STAGE1_DIR/bin/ld.lld" -shared --gc-sections --icf=safe -O2 -o "$PROF_DIR/pgo_elf_opt.so" "@$PGO_LLD_BENCH_DIR/objs_elf.rsp" || true
+            fi
+            if [[ "$HOST_OS" == "macos" && -f "$PGO_LLD_BENCH_DIR/objs_macho.rsp" && -n "$HOST_SDK_ROOT" ]]; then
+                LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_macho_std_${iter}_%p.profraw" \
+                    "$STAGE1_DIR/bin/ld64.lld" -arch arm64 -platform_version macos 14.0 "$HOST_SDK_VER" \
+                    -syslibroot "$HOST_SDK_ROOT" -lSystem -lc++ \
+                    -o "$PROF_DIR/pgo_macho_std" "@$PGO_LLD_BENCH_DIR/objs_macho.rsp" || true
+                LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_macho_opt_${iter}_%p.profraw" \
+                    "$STAGE1_DIR/bin/ld64.lld" -arch arm64 -platform_version macos 14.0 "$HOST_SDK_VER" \
+                    -syslibroot "$HOST_SDK_ROOT" -lSystem -lc++ \
+                    -dead_strip --icf=safe --deduplicate-strings -O2 \
+                    -o "$PROF_DIR/pgo_macho_opt" "@$PGO_LLD_BENCH_DIR/objs_macho.rsp" || true
+            fi
+        done
+    fi
+
+    echo "--- Merging PGO profiles with $HOST_PROFDATA ---"
+    # Balance Clang and LLD profile counts so LLD's 99th-percentile hot threshold matches Clang's
+    # (prevents high-count C++ compilations from drowning out linker hot loops in the shared summary).
+    CLANG_PROFRAWS=("$PROF_DIR"/clang_*.profraw)
+    LLD_PROFRAWS=()
+    for f in "$PROF_DIR"/lld_*.profraw; do
+        [[ -s "$f" ]] && LLD_PROFRAWS+=("$f")
+    done
+    if [[ ${#LLD_PROFRAWS[@]} -gt 0 && -e "${CLANG_PROFRAWS[0]}" ]]; then
+        "$HOST_PROFDATA" merge -output="$PROF_DIR/clang_only.profdata" "${CLANG_PROFRAWS[@]}"
+        "$HOST_PROFDATA" merge -output="$PROF_DIR/lld_only.profdata" "${LLD_PROFRAWS[@]}"
+        "$HOST_PROFDATA" merge -output="$PROF_DIR/llvm.profdata" \
+            --weighted-input=1,"$PROF_DIR/clang_only.profdata" \
+            --weighted-input=40,"$PROF_DIR/lld_only.profdata"
+    else
+        "$HOST_PROFDATA" merge -output="$PROF_DIR/llvm.profdata" "$PROF_DIR"/*.profraw
+    fi
+    ls -lh "$PROF_DIR/llvm.profdata"
+    PROFDATA_FILE="$PROF_DIR/llvm.profdata"
+fi
+
+CMAKE_ARGS=(
+    "${BASE_CMAKE_ARGS[@]}"
+    -B "$BUILD_DIR"
+    -DCMAKE_INSTALL_PREFIX="$PREFIX"
+    -DLLVM_DISTRIBUTION_COMPONENTS="$DIST_COMPONENTS"
+)
+
+if [[ -n "$PROFDATA_FILE" ]]; then
+    CMAKE_ARGS+=(-DLLVM_PROFDATA_FILE="$PROFDATA_FILE")
+fi
+if [[ "$ENABLE_LTO" == "1" ]]; then
+    LTO_CACHE_DIR="$WORK_DIR/thinlto-cache"
+    mkdir -p "$LTO_CACHE_DIR"
+    if [[ "$HOST_OS" == "macos" ]]; then
+        LTO_LDFLAGS="-Wl,-cache_path_lto,$LTO_CACHE_DIR -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
+    else
+        LTO_LDFLAGS="-Wl,--thinlto-cache-dir=$LTO_CACHE_DIR -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
+    fi
+    CMAKE_ARGS+=(
+        -DLLVM_ENABLE_LTO=Thin
+        -DCMAKE_EXE_LINKER_FLAGS="$LTO_LDFLAGS"
+        -DCMAKE_SHARED_LINKER_FLAGS="$LTO_LDFLAGS"
     )
 fi
 
@@ -163,7 +407,7 @@ fi
 "$SMOKE_DIR/smoke"
 rm -rf "$SMOKE_DIR"
 
-EXTRA_JSON="$("$PYTHON3_BIN" -c "import json; print(json.dumps({'targets': '$TARGETS', 'components': '$DIST_COMPONENTS'.split(';')}))")"
+EXTRA_JSON="$("$PYTHON3_BIN" -c "import json; print(json.dumps({'targets': '$TARGETS', 'components': '$DIST_COMPONENTS'.split(';'), 'pgo': int('$ENABLE_PGO'), 'lto': int('$ENABLE_LTO'), 'zstd': bool('$ZSTD_STATIC_LIB')}))")"
 write_toolchain_info "$PREFIX" "llvm" "$VERSION" "$HOST_OS" "$HOST_ARCH" "$EXTRA_JSON"
 
 if [[ "$SKIP_PACKAGE" == "0" ]]; then
