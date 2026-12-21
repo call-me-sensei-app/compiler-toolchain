@@ -8,11 +8,11 @@ Instead of rebuilding LLVM/Clang, LLD, SPIRV-Tools, SPIRV-Cross, and CPython on 
 
 ## Included Forks (Pinned in `toolchain.json`)
 
-| Component | Upstream-Tracked Fork | Default Branch | Key Verified Gains (Idle Apple M4 Pro) |
+| Component | Upstream-Tracked Fork | Default Branch | Key Verified Gains (Idle Apple M5 Max, 18-core) |
 | :--- | :--- | :--- | :--- |
-| **LLVM / Clang / LLD** | [call-me-sensei-app/llvm-project](https://github.com/call-me-sensei-app/llvm-project) | `angelo/main` | **+30.9%** C++20 runtime (`1.75×` ECS/skinning, `1.62×` virtual ticks, strict IEEE-754), **`1.38–1.50×`** faster Mach-O linking, **up to -34%** peak linker RAM, **-15.3%** Android ARM64 `.so` size |
-| **SPIRV-Tools** | [call-me-sensei-app/SPIRV-Tools](https://github.com/call-me-sensei-app/SPIRV-Tools) | `angelo/main` | **-22.5%** mobile GPU register pressure (skinning live scalars **-40.9%**), **-35.5%** ALU/mem/branch ops, **-9.7%** iPhone Metal `.air` bytecode, **`1.11×`** faster `spirv-opt` |
-| **SPIRV-Cross** | [call-me-sensei-app/SPIRV-Cross](https://github.com/call-me-sensei-app/SPIRV-Cross) | `angelo/main` | Faster `ParsedIR`, containers, and Metal (MSL) / GLSL emission (`1.02×` faster paired with `SPIRV-Tools`) |
+| **LLVM / Clang / LLD** | [call-me-sensei-app/llvm-project](https://github.com/call-me-sensei-app/llvm-project) | `angelo/main` | **+30.9%** C++20 runtime (`1.75×` ECS/skinning, `1.62×` virtual ticks, strict IEEE-754), **`1.42×`** faster C++20 compilation (balanced PGO + ThinLTO + Ext-TSP), **`1.50–1.65×`** faster Mach-O linking (**-38.4%** peak RAM), **`2.59×`** faster `-gz=zstd` debug compression (**-36.3%** DWARF size), **-15.3%** Android ARM64 `.so` size |
+| **SPIRV-Tools** | [call-me-sensei-app/SPIRV-Tools](https://github.com/call-me-sensei-app/SPIRV-Tools) | `angelo/main` | **-22.5%** mobile GPU register pressure (skinning live scalars **-40.9%**), **-35.5%** ALU/mem/branch ops, **-9.7%** iPhone Metal `.air` bytecode, **`1.11×`** faster `spirv-opt` (PGO + ThinLTO) |
+| **SPIRV-Cross** | [call-me-sensei-app/SPIRV-Cross](https://github.com/call-me-sensei-app/SPIRV-Cross) | `angelo/main` | **`1.68×`** faster Metal (MSL) emission with dense O(1) `ParsedIR`/containers and fast float/string formatting (100% bit-exact parity across MSL/GLSL/HLSL/Reflect) |
 | **CPython 3.13** | [call-me-sensei-app/cpython](https://github.com/call-me-sensei-app/cpython) | `angelo/3.13` | 100% `cp313` ABI-compatible: **`9.12×`** `json.dumps`, **`5.81×`** `json.loads`, **`1.83×`** UTF-8 decode, **`1.75×`** regex, **`1.29×`** call-heavy Python (3.14 tail-call backport), `PYTHONSEALEDBYTECODE=1` |
 
 ---
@@ -64,13 +64,13 @@ export ANDROID_NDK_ROOT="$HOME/android-ndk-custom"
 Each script reads its exact pinned commit from [`toolchain.json`](toolchain.json), runs end-to-end smoke checks, and emits verified `.tar.gz` tarballs + `SHA256SUMS.txt` into `dist/`:
 
 ```bash
-# Build everything (macOS arm64 or Linux x86_64)
+# Build everything with PGO + ThinLTO + static Zstd enabled by default (macOS arm64 or Linux x86_64)
 ./scripts/build-all.sh --ccache
 
 # Or build individual components:
-./scripts/build-shaders.sh --ccache     # ~15–30s: spirv-opt/val/as/dis + spirv-cross + static SDK libs & headers
-./scripts/build-cpython.sh              # ~10 min: PGO + ThinLTO + zlib-ng + OpenSSL 3.5.6 + sealed bytecode
-./scripts/build-llvm.sh --ccache        # Clang 24 + LLD + core binutils (stripped distribution)
+./scripts/build-shaders.sh --pgo --lto --ccache          # spirv-opt/val/as/dis + spirv-cross + static SDK libs & headers
+./scripts/build-cpython.sh                                # ~10 min: PGO + ThinLTO + zlib-ng + OpenSSL 3.5.6 + sealed bytecode
+./scripts/build-llvm.sh --pgo --lto --zstd on --ccache    # Balanced-PGO + ThinLTO + static Zstd Clang 24 + LLD + binutils
 ```
 
 Local checkouts can be passed directly (skipping fresh clones) via `--src-dir` / `--spirv-tools-dir` / `--spirv-cross-dir` or environment variables (`TOOLCHAIN_LOCAL_LLVM_DIR`, `TOOLCHAIN_LOCAL_SPIRV_TOOLS_DIR`, `TOOLCHAIN_LOCAL_SPIRV_CROSS_DIR`, `TOOLCHAIN_LOCAL_CPYTHON_DIR`).

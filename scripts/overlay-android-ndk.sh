@@ -76,7 +76,10 @@ echo "  Base NDK:    $BASE_NDK ($HOST_TAG)"
 echo "  LLVM:        $LLVM_DIR"
 echo "  Output NDK:  $OUTPUT_NDK"
 
-mkdir -p "$OUTPUT_NDK"
+TMP_NDK="${OUTPUT_NDK}.tmp.$$"
+trap 'rm -rf "$TMP_NDK"' EXIT
+
+mkdir -p "$TMP_NDK"
 if [[ "$MODE" == "symlink" ]]; then
     # Symlink everything except toolchains/, then mirror toolchains/llvm/prebuilt/<host>
     for item in "$BASE_NDK"/*; do
@@ -84,15 +87,15 @@ if [[ "$MODE" == "symlink" ]]; then
         if [[ "$name" == "toolchains" ]]; then
             continue
         fi
-        ln -s "$item" "$OUTPUT_NDK/$name"
+        ln -s "$item" "$TMP_NDK/$name"
     done
-    mkdir -p "$OUTPUT_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+    mkdir -p "$TMP_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
     for item in "$BASE_NDK/toolchains"/*; do
         name="$(basename "$item")"
         [[ "$name" == "llvm" ]] && continue
-        ln -s "$item" "$OUTPUT_NDK/toolchains/$name"
+        ln -s "$item" "$TMP_NDK/toolchains/$name"
     done
-    OUT_PREBUILT="$OUTPUT_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+    OUT_PREBUILT="$TMP_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
     for item in "$BASE_PREBUILT"/*; do
         name="$(basename "$item")"
         if [[ "$name" == "bin" || "$name" == "lib" ]]; then
@@ -102,8 +105,8 @@ if [[ "$MODE" == "symlink" ]]; then
         fi
     done
 else
-    cp -a "$BASE_NDK/." "$OUTPUT_NDK/"
-    OUT_PREBUILT="$OUTPUT_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+    cp -a "$BASE_NDK/." "$TMP_NDK/"
+    OUT_PREBUILT="$TMP_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
 fi
 
 # 1. Detect overlaid Clang's exact versioned binary & major version
@@ -133,6 +136,7 @@ TOOLS_TO_COPY=(
     lld
     ld.lld
     ld64.lld
+    dsymutil
     llvm-ar
     llvm-ranlib
     llvm-nm
@@ -142,6 +146,8 @@ TOOLS_TO_COPY=(
     llvm-readelf
     llvm-strip
     llvm-symbolizer
+    llvm-profdata
+    llvm-addr2line
 )
 for tool in "${TOOLS_TO_COPY[@]}"; do
     if [[ -e "$LLVM_DIR/bin/$tool" || -L "$LLVM_DIR/bin/$tool" ]]; then
@@ -174,7 +180,8 @@ if [[ -n "$NDK_CLANG_RES_DIR" && -d "$NDK_CLANG_RES_DIR/lib" ]]; then
     fi
     echo "Bridged NDK compiler-rt runtimes from $(basename "$NDK_CLANG_RES_DIR") -> clang/$ANGELO_CLANG_MAJOR/lib"
 else
-    echo "WARNING: No existing NDK compiler-rt dir found under $OUT_PREBUILT/lib/clang" >&2
+    echo "ERROR: No existing NDK compiler-rt dir found under $OUT_PREBUILT/lib/clang (required for Android target runtimes)" >&2
+    exit 1
 fi
 
 # 5. Update any NDK target wrapper scripts that hardcoded clang-<old> instead of clang
@@ -197,14 +204,34 @@ PY
     done < <(find "$OUT_PREBUILT/bin" -maxdepth 1 -type f -name '*-linux-android*-clang*' -print0)
 fi
 
-# Detect static/linked zstd debug-section compression support in the overlaid Clang
+# Probe real Android ARM64 compile + ld.lld link (and static zstd debug-section compression)
+PROBE_DIR="$TMP_NDK/.overlay_probe"
+mkdir -p "$PROBE_DIR"
+cat > "$PROBE_DIR/probe.cpp" <<'CPP'
+#include <cstdint>
+extern "C" uint64_t probe_add(uint64_t a, uint64_t b) { return a + b; }
+CPP
+ANDROID_PROBE_CLANG="$OUT_PREBUILT/bin/aarch64-linux-android28-clang++"
+if [[ ! -x "$ANDROID_PROBE_CLANG" ]]; then
+    ANDROID_PROBE_CLANG="$(find "$OUT_PREBUILT/bin" -maxdepth 1 -name 'aarch64-linux-android*-clang++' | sort -V | tail -n 1 || true)"
+fi
 ANGELO_ZSTD="0"
-if echo 'int _z(int x){return x+1;}' | "$OUT_PREBUILT/bin/clang++" -x c -g -gz=zstd -Werror=debug-compression-unavailable -c - -o /dev/null 2>/dev/null; then
+if [[ -n "$ANDROID_PROBE_CLANG" && -x "$ANDROID_PROBE_CLANG" ]]; then
+    if "$ANDROID_PROBE_CLANG" -g -gz=zstd -Werror=debug-compression-unavailable -fPIC -shared -fuse-ld=lld \
+        "$PROBE_DIR/probe.cpp" -o "$PROBE_DIR/libprobe.so" 2>/dev/null; then
+        ANGELO_ZSTD="1"
+    else
+        # Verify at least non-zstd Android ARM64 compile + link works with bridged compiler-rt
+        "$ANDROID_PROBE_CLANG" -g -fPIC -shared -fuse-ld=lld \
+            "$PROBE_DIR/probe.cpp" -o "$PROBE_DIR/libprobe.so"
+    fi
+elif echo 'int _z(int x){return x+1;}' | "$OUT_PREBUILT/bin/clang++" -x c -g -gz=zstd -Werror=debug-compression-unavailable -c - -o /dev/null 2>/dev/null; then
     ANGELO_ZSTD="1"
 fi
+rm -rf "$PROBE_DIR"
 
 # Record overlay metadata
-cat > "$OUTPUT_NDK/TOOLCHAIN_OVERLAY.txt" <<EOF
+cat > "$TMP_NDK/TOOLCHAIN_OVERLAY.txt" <<EOF
 base_ndk=$BASE_NDK
 llvm_dir=$LLVM_DIR
 host_tag=$HOST_TAG
@@ -212,9 +239,14 @@ clang_major=$ANGELO_CLANG_MAJOR
 zstd=$ANGELO_ZSTD
 EOF
 
+mv "$TMP_NDK" "$OUTPUT_NDK"
+trap - EXIT
+OUT_PREBUILT="$OUTPUT_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
+
 echo "=== Verifying overlaid NDK ==="
 "$OUT_PREBUILT/bin/clang++" --version
 "$OUT_PREBUILT/bin/ld.lld" --version
+echo "Android ARM64 overlay verified (zstd=$ANGELO_ZSTD)."
 echo ""
 echo "Android NDK overlay ready at: $OUTPUT_NDK"
 echo "Use with UE 5.9 / CMake:"

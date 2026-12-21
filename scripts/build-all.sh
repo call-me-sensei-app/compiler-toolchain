@@ -22,12 +22,16 @@ Options:
   --dist-dir DIR         Output artifact directory (default: $DIST_DIR)
   --jobs N               Parallel jobs (default: $JOBS)
   --ccache               Enable ccache for LLVM and shader builds
+  --no-pgo               Disable 2-stage PGO for LLVM and shader builds
+  --no-lto               Disable ThinLTO + Ext-TSP for LLVM and shader builds
   -h, --help             Show this help
 EOF
     exit 1
 }
 
 USE_CCACHE="0"
+ENABLE_PGO="1"
+ENABLE_LTO="1"
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --version) VERSION="$2"; shift 2 ;;
@@ -35,6 +39,8 @@ while [[ $# -gt 0 ]]; do
         --dist-dir) DIST_DIR="$2"; shift 2 ;;
         --jobs) JOBS="$2"; shift 2 ;;
         --ccache) USE_CCACHE="1"; shift ;;
+        --no-pgo) ENABLE_PGO="0"; shift ;;
+        --no-lto) ENABLE_LTO="0"; shift ;;
         -h|--help) usage ;;
         *) echo "Unknown option: $1" >&2; usage ;;
     esac
@@ -46,12 +52,16 @@ IFS=',' read -r -a COMP_LIST <<< "$COMPONENTS"
 for comp in "${COMP_LIST[@]}"; do
     case "$comp" in
         llvm)
-            ARGS=(--version "$VERSION" --dist-dir "$DIST_DIR" --jobs "$JOBS")
+            ARGS=(--version "$VERSION" --dist-dir "$DIST_DIR" --jobs "$JOBS" --zstd on)
+            [[ "$ENABLE_PGO" == "1" ]] && ARGS+=(--pgo)
+            [[ "$ENABLE_LTO" == "1" ]] && ARGS+=(--lto)
             [[ "$USE_CCACHE" == "1" ]] && ARGS+=(--ccache)
             "$SCRIPT_DIR/build-llvm.sh" "${ARGS[@]}"
             ;;
         shaders)
             ARGS=(--version "$VERSION" --dist-dir "$DIST_DIR" --jobs "$JOBS")
+            [[ "$ENABLE_PGO" == "1" ]] && ARGS+=(--pgo)
+            [[ "$ENABLE_LTO" == "1" ]] && ARGS+=(--lto)
             [[ "$USE_CCACHE" == "1" ]] && ARGS+=(--ccache)
             "$SCRIPT_DIR/build-shaders.sh" "${ARGS[@]}"
             ;;

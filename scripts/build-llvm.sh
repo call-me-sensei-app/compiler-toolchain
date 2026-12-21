@@ -78,19 +78,38 @@ BUILD_DIR="$WORK_DIR/build"
 mkdir -p "$WORK_DIR" "$DIST_DIR"
 SRC_DIR="$(fetch_pinned_repo llvm "$WORK_DIR/src/llvm-project" "$SRC_OVERRIDE")"
 
-DIST_COMPONENTS="clang;clang-resource-headers;lld;LTO;opt;llc;llvm-ar;llvm-ranlib;llvm-nm;llvm-objcopy;llvm-objdump;llvm-readobj;llvm-strip;llvm-symbolizer;llvm-config;dsymutil"
+DIST_COMPONENTS="clang;clang-resource-headers;lld;LTO;opt;llc;llvm-ar;llvm-ranlib;llvm-nm;llvm-objcopy;llvm-objdump;llvm-readobj;llvm-readelf;llvm-strip;llvm-symbolizer;llvm-profdata;llvm-addr2line;llvm-config;dsymutil"
 
 ZSTD_CMAKE_FLAGS=(-DLLVM_ENABLE_ZSTD=OFF)
 ZSTD_STATIC_LIB=""
+ZSTD_INC_DIR=""
 if [[ "$ENABLE_ZSTD" != "off" ]]; then
-    for cand in /opt/homebrew/opt/zstd/lib/libzstd.a /usr/local/opt/zstd/lib/libzstd.a /usr/lib/x86_64-linux-gnu/libzstd.a /usr/lib64/libzstd.a; do
+    for cand in \
+        /opt/homebrew/opt/zstd/lib/libzstd.a \
+        /usr/local/opt/zstd/lib/libzstd.a \
+        /usr/lib/x86_64-linux-gnu/libzstd.a \
+        /usr/lib/aarch64-linux-gnu/libzstd.a \
+        /usr/lib64/libzstd.a \
+        /usr/lib/libzstd.a; do
         if [[ -f "$cand" ]]; then
             ZSTD_STATIC_LIB="$cand"
             break
         fi
     done
     if [[ -n "$ZSTD_STATIC_LIB" ]]; then
-        ZSTD_INC_DIR="$(dirname "$(dirname "$ZSTD_STATIC_LIB")")/include"
+        for inc_cand in \
+            "$(dirname "$(dirname "$ZSTD_STATIC_LIB")")/include" \
+            /opt/homebrew/opt/zstd/include \
+            /usr/local/opt/zstd/include \
+            /usr/include \
+            /usr/local/include; do
+            if [[ -f "$inc_cand/zstd.h" ]]; then
+                ZSTD_INC_DIR="$inc_cand"
+                break
+            fi
+        done
+    fi
+    if [[ -n "$ZSTD_STATIC_LIB" && -n "$ZSTD_INC_DIR" ]]; then
         ZSTD_CMAKE_FLAGS=(
             -DLLVM_ENABLE_ZSTD=FORCE_ON
             -DLLVM_USE_STATIC_ZSTD=ON
@@ -98,9 +117,9 @@ if [[ "$ENABLE_ZSTD" != "off" ]]; then
             -Dzstd_STATIC_LIBRARY="$ZSTD_STATIC_LIB"
             -Dzstd_INCLUDE_DIR="$ZSTD_INC_DIR"
         )
-        echo "Enabled static zstd debug compression support: $ZSTD_STATIC_LIB"
+        echo "Enabled static zstd debug compression support: $ZSTD_STATIC_LIB (headers: $ZSTD_INC_DIR)"
     elif [[ "$ENABLE_ZSTD" == "on" ]]; then
-        echo "ERROR: --zstd on requested, but static libzstd.a was not found." >&2
+        echo "ERROR: --zstd on requested, but static libzstd.a and zstd.h were not found." >&2
         exit 1
     fi
 fi
@@ -125,6 +144,28 @@ BASE_CMAKE_ARGS=(
 
 if [[ "$HOST_OS" == "macos" ]]; then
     BASE_CMAKE_ARGS+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}")
+elif [[ "$HOST_OS" == "linux" && ("$ENABLE_PGO" == "1" || "$ENABLE_LTO" == "1") ]]; then
+    HOST_CC="${CC:-$(command -v clang || true)}"
+    HOST_CXX="${CXX:-$(command -v clang++ || true)}"
+    if [[ -z "$HOST_CC" || -z "$HOST_CXX" ]]; then
+        echo "ERROR: --pgo / --lto on Linux requires host clang and clang++ in PATH (or CC/CXX)." >&2
+        exit 1
+    fi
+    if ! command -v ld.lld >/dev/null 2>&1 && ! command -v lld >/dev/null 2>&1; then
+        echo "ERROR: --pgo / --lto on Linux requires host lld (ld.lld) in PATH." >&2
+        exit 1
+    fi
+    BASE_CMAKE_ARGS+=(
+        -DCMAKE_C_COMPILER="$HOST_CC"
+        -DCMAKE_CXX_COMPILER="$HOST_CXX"
+        -DLLVM_USE_LINKER=lld
+    )
+    if command -v llvm-ar >/dev/null 2>&1; then
+        BASE_CMAKE_ARGS+=(-DCMAKE_AR="$(command -v llvm-ar)")
+    fi
+    if command -v llvm-ranlib >/dev/null 2>&1; then
+        BASE_CMAKE_ARGS+=(-DCMAKE_RANLIB="$(command -v llvm-ranlib)")
+    fi
 fi
 
 if [[ "$USE_CCACHE" == "1" ]] && command -v ccache >/dev/null 2>&1; then
@@ -144,7 +185,13 @@ if [[ "$ENABLE_PGO" == "1" ]]; then
     # Match llvm-profdata to the HOST compiler building Stage 1 & Stage 2 so the indexed
     # profile format version matches what the host compiler's -fprofile-instr-use expects.
     HOST_PROFDATA=""
-    if [[ "$HOST_OS" == "macos" ]]; then
+    if [[ -n "${CC:-}" ]]; then
+        CC_DIR="$(dirname "$(command -v "$CC" 2>/dev/null || echo "$CC")")"
+        if [[ -x "$CC_DIR/llvm-profdata" ]]; then
+            HOST_PROFDATA="$CC_DIR/llvm-profdata"
+        fi
+    fi
+    if [[ -z "$HOST_PROFDATA" && "$HOST_OS" == "macos" ]]; then
         HOST_PROFDATA="$(xcrun --find llvm-profdata 2>/dev/null || true)"
     fi
     if [[ -z "$HOST_PROFDATA" ]] && command -v llvm-profdata >/dev/null 2>&1; then
@@ -239,14 +286,24 @@ TRAINCPP
     # LLD exits via _exit(0) by default (exitEarly), which skips atexit() profile flushing.
     # Setting LLD_IN_TEST=1 forces a clean return from lld_main() so libclang_rt.profile writes
     # full non-empty .profraw counters for both ld.lld (ELF) and ld64.lld (Mach-O).
-    LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_smoke_%p.profraw" \
+    # Keep clang++ driver smoke links under clang_link_* so clang driver profiles are not
+    # up-weighted 40x with pure lld_* profiles; also run a direct ld.lld/ld64.lld relocatable
+    # link so lld_* always has clean LLD-only counters even without --pgo-lld-bench-dir.
+    LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/clang_link_smoke_%p.profraw" \
         "$STAGE1_DIR/bin/clang++" "${TRAIN_FLAGS[@]}" -O3 -fuse-ld=lld "$PROF_DIR/train_-O3.o" -o "$PROF_DIR/train_bin"
-    LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_thinlto_%p.profraw" \
+    LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/clang_link_thinlto_%p.profraw" \
         "$STAGE1_DIR/bin/clang++" "${TRAIN_FLAGS[@]}" -O3 -flto=thin -fuse-ld=lld \
         -Wl,--lto-O3 -Wl,--lto-CGO3 "$PROF_DIR/train_lto.o" -o "$PROF_DIR/train_lto_bin" 2>/dev/null || \
-    LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_thinlto_%p.profraw" \
+    LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/clang_link_thinlto_%p.profraw" \
         "$STAGE1_DIR/bin/clang++" "${TRAIN_FLAGS[@]}" -O3 -flto=thin -fuse-ld=lld \
         "$PROF_DIR/train_lto.o" -o "$PROF_DIR/train_lto_bin"
+    if [[ "$HOST_OS" == "macos" ]]; then
+        LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_smoke_%p.profraw" \
+            "$STAGE1_DIR/bin/ld64.lld" -r -arch "$HOST_ARCH" "$PROF_DIR/train_-O3.o" -o "$PROF_DIR/train_r.o" || true
+    else
+        LLD_IN_TEST=1 LLVM_PROFILE_FILE="$PROF_DIR/lld_smoke_%p.profraw" \
+            "$STAGE1_DIR/bin/ld.lld" -r "$PROF_DIR/train_-O3.o" -o "$PROF_DIR/train_r.o" || true
+    fi
 
     # Train on optional real-world C++20 game-engine unity/template/SIMD benchmark sources
     if [[ -n "$PGO_BENCH_DIR" && -d "$PGO_BENCH_DIR" ]]; then
@@ -263,8 +320,10 @@ TRAINCPP
                 -c "$cpp" -o "$PROF_DIR/${bname}_lto.o" || true
             # Also train x86_64 codegen paths (Linux/desktop cross-compile)
             if [[ "$TARGETS" == *"X86"* ]]; then
+                X86_TRIPLE="x86_64-unknown-linux-gnu"
+                [[ "$HOST_OS" == "macos" ]] && X86_TRIPLE="x86_64-apple-darwin"
                 LLVM_PROFILE_FILE="$PROF_DIR/clang_${bname}_x86_%p.profraw" \
-                    "$STAGE1_DIR/bin/clang++" -target x86_64-apple-darwin "${TRAIN_FLAGS[@]}" -O3 \
+                    "$STAGE1_DIR/bin/clang++" -target "$X86_TRIPLE" "${TRAIN_FLAGS[@]}" -O3 \
                     -c "$cpp" -o "$PROF_DIR/${bname}_x86.o" || true
             fi
         done
@@ -316,16 +375,17 @@ TRAINCPP
     PROFDATA_FILE="$PROF_DIR/llvm.profdata"
 fi
 
+STAGE_INSTALL_DIR="${PREFIX}.staging.$$"
+trap 'rm -rf "$STAGE_INSTALL_DIR"' EXIT
+
 CMAKE_ARGS=(
     "${BASE_CMAKE_ARGS[@]}"
     -B "$BUILD_DIR"
-    -DCMAKE_INSTALL_PREFIX="$PREFIX"
+    -DCMAKE_INSTALL_PREFIX="$STAGE_INSTALL_DIR"
     -DLLVM_DISTRIBUTION_COMPONENTS="$DIST_COMPONENTS"
+    -DLLVM_PROFDATA_FILE="$PROFDATA_FILE"
 )
 
-if [[ -n "$PROFDATA_FILE" ]]; then
-    CMAKE_ARGS+=(-DLLVM_PROFDATA_FILE="$PROFDATA_FILE")
-fi
 if [[ "$ENABLE_LTO" == "1" ]]; then
     LTO_CACHE_DIR="$WORK_DIR/thinlto-cache"
     mkdir -p "$LTO_CACHE_DIR"
@@ -339,19 +399,25 @@ if [[ "$ENABLE_LTO" == "1" ]]; then
         -DCMAKE_EXE_LINKER_FLAGS="$LTO_LDFLAGS"
         -DCMAKE_SHARED_LINKER_FLAGS="$LTO_LDFLAGS"
     )
+else
+    CMAKE_ARGS+=(
+        -DLLVM_ENABLE_LTO=OFF
+        -DCMAKE_EXE_LINKER_FLAGS=""
+        -DCMAKE_SHARED_LINKER_FLAGS=""
+    )
 fi
 
 echo "=== Configuring LLVM/Clang/LLD ($PKG_NAME, targets=$TARGETS) ==="
 cmake "${CMAKE_ARGS[@]}"
 
-echo "=== Building & installing stripped distribution (jobs=$JOBS) ==="
-rm -rf "$PREFIX"
+echo "=== Building & installing stripped distribution into staging dir (jobs=$JOBS) ==="
+rm -rf "$STAGE_INSTALL_DIR"
 ninja -C "$BUILD_DIR" -j "$JOBS" install-distribution-stripped
 
 echo "=== Running LLVM/Clang/LLD smoke verification ==="
-"$PREFIX/bin/clang++" --version
-"$PREFIX/bin/ld64.lld" --version
-"$PREFIX/bin/ld.lld" --version
+"$STAGE_INSTALL_DIR/bin/clang++" --version
+"$STAGE_INSTALL_DIR/bin/ld64.lld" --version
+"$STAGE_INSTALL_DIR/bin/ld.lld" --version
 
 SMOKE_DIR="$WORK_DIR/smoke"
 rm -rf "$SMOKE_DIR"
@@ -403,12 +469,34 @@ if [[ "$HOST_OS" == "macos" ]]; then
     SDKROOT="$(xcrun --show-sdk-path)"
     SMOKE_FLAGS+=(-isysroot "$SDKROOT")
 fi
-"$PREFIX/bin/clang++" "${SMOKE_FLAGS[@]}" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke"
+"$STAGE_INSTALL_DIR/bin/clang++" "${SMOKE_FLAGS[@]}" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke"
 "$SMOKE_DIR/smoke"
 rm -rf "$SMOKE_DIR"
 
-EXTRA_JSON="$("$PYTHON3_BIN" -c "import json; print(json.dumps({'targets': '$TARGETS', 'components': '$DIST_COMPONENTS'.split(';'), 'pgo': int('$ENABLE_PGO'), 'lto': int('$ENABLE_LTO'), 'zstd': bool('$ZSTD_STATIC_LIB')}))")"
-write_toolchain_info "$PREFIX" "llvm" "$VERSION" "$HOST_OS" "$HOST_ARCH" "$EXTRA_JSON"
+EXTRA_JSON="$("$PYTHON3_BIN" - "$TARGETS" "$DIST_COMPONENTS" "$ENABLE_PGO" "$ENABLE_LTO" "$ZSTD_STATIC_LIB" <<'PY'
+import json, sys
+print(json.dumps({
+    "targets": sys.argv[1],
+    "components": sys.argv[2].split(";"),
+    "pgo": int(sys.argv[3]),
+    "lto": int(sys.argv[4]),
+    "zstd": bool(sys.argv[5]),
+}))
+PY
+)"
+write_toolchain_info "$STAGE_INSTALL_DIR" "llvm" "$VERSION" "$HOST_OS" "$HOST_ARCH" "$EXTRA_JSON"
+
+mkdir -p "$(dirname "$PREFIX")"
+OLD_PREFIX=""
+if [[ -e "$PREFIX" ]]; then
+    OLD_PREFIX="${PREFIX}.old.$$"
+    mv "$PREFIX" "$OLD_PREFIX"
+fi
+mv "$STAGE_INSTALL_DIR" "$PREFIX"
+if [[ -n "$OLD_PREFIX" ]]; then
+    rm -rf "$OLD_PREFIX"
+fi
+trap - EXIT
 
 if [[ "$SKIP_PACKAGE" == "0" ]]; then
     package_tarball "$(dirname "$PREFIX")" "$(basename "$PREFIX")" "$DIST_DIR/${PKG_NAME}.tar.gz"

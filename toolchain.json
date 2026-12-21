@@ -6,7 +6,7 @@
       "repo": "https://github.com/call-me-sensei-app/llvm-project.git",
       "upstream": "https://github.com/llvm/llvm-project.git",
       "branch": "angelo/main",
-      "commit": "c5dc660bee3d1428b1f5f1ee0f1f63c1fea3c7af",
+      "commit": "039edaa1ef4a93097ba63cdcbd181fabf44c98d9",
       "description": "Unified LLVM/Clang 24 + LLD (ld64.lld Mach-O & ld.lld ELF) performance fork"
     },
     "spirv_tools": {
@@ -27,7 +27,7 @@
       "repo": "https://github.com/call-me-sensei-app/SPIRV-Cross.git",
       "upstream": "https://github.com/KhronosGroup/SPIRV-Cross.git",
       "branch": "angelo/main",
-      "commit": "8601c335d67412cb899e0af5a02278c089009a6e",
+      "commit": "930be81b18af89e9496564f1a97ecfc5c7efab8b",
       "description": "SPIRV-Cross fork with optimized ParsedIR, containers, and Metal/GLSL emission"
     },
     "cpython": {

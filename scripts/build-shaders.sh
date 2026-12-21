@@ -78,14 +78,41 @@ SH_SRC="$(fetch_pinned_repo spirv_headers "$WORK_DIR/src/SPIRV-Headers" "$SH_OVE
 ST_SRC="$(fetch_pinned_repo spirv_tools "$WORK_DIR/src/SPIRV-Tools" "$ST_OVERRIDE")"
 SC_SRC="$(fetch_pinned_repo spirv_cross "$WORK_DIR/src/SPIRV-Cross" "$SC_OVERRIDE")"
 
+STAGE_INSTALL_DIR="${PREFIX}.staging.$$"
+trap 'rm -rf "$STAGE_INSTALL_DIR"' EXIT
+
 COMMON_CMAKE=(
     -G Ninja
     -DCMAKE_BUILD_TYPE=Release
-    -DCMAKE_INSTALL_PREFIX="$PREFIX"
+    -DCMAKE_INSTALL_PREFIX="$STAGE_INSTALL_DIR"
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+    -DCMAKE_C_VISIBILITY_PRESET=hidden
+    -DCMAKE_CXX_VISIBILITY_PRESET=hidden
+    -DCMAKE_VISIBILITY_INLINES_HIDDEN=ON
 )
 if [[ "$HOST_OS" == "macos" ]]; then
     COMMON_CMAKE+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}")
+elif [[ "$HOST_OS" == "linux" && ("$ENABLE_PGO" == "1" || "$ENABLE_LTO" == "1") ]]; then
+    HOST_CC="${CC:-$(command -v clang || true)}"
+    HOST_CXX="${CXX:-$(command -v clang++ || true)}"
+    if [[ -z "$HOST_CC" || -z "$HOST_CXX" ]]; then
+        echo "ERROR: --pgo / --lto on Linux requires host clang and clang++ in PATH (or CC/CXX)." >&2
+        exit 1
+    fi
+    if [[ "$ENABLE_LTO" == "1" ]] && ! command -v ld.lld >/dev/null 2>&1 && ! command -v lld >/dev/null 2>&1; then
+        echo "ERROR: --lto on Linux requires host lld (ld.lld) in PATH." >&2
+        exit 1
+    fi
+    COMMON_CMAKE+=(
+        -DCMAKE_C_COMPILER="$HOST_CC"
+        -DCMAKE_CXX_COMPILER="$HOST_CXX"
+    )
+    if command -v llvm-ar >/dev/null 2>&1; then
+        COMMON_CMAKE+=(-DCMAKE_AR="$(command -v llvm-ar)")
+    fi
+    if command -v llvm-ranlib >/dev/null 2>&1; then
+        COMMON_CMAKE+=(-DCMAKE_RANLIB="$(command -v llvm-ranlib)")
+    fi
 fi
 if [[ "$USE_CCACHE" == "1" ]] && command -v ccache >/dev/null 2>&1; then
     COMMON_CMAKE+=(
@@ -94,7 +121,7 @@ if [[ "$USE_CCACHE" == "1" ]] && command -v ccache >/dev/null 2>&1; then
     )
 fi
 
-rm -rf "$PREFIX"
+rm -rf "$STAGE_INSTALL_DIR"
 
 echo "=== 1. Building & installing SPIRV-Headers ==="
 cmake "${COMMON_CMAKE[@]}" -S "$SH_SRC" -B "$WORK_DIR/build-spirv-headers"
@@ -168,30 +195,43 @@ if [[ "$ENABLE_PGO" == "1" ]]; then
                OpReturn
                OpFunctionEnd
 TRAINSPV
-        "$PGO_GEN_DIR/tools/spirv-as" --target-env vulkan1.2 "$PGO_PROF_DIR/train.spvasm" -o "$PGO_PROF_DIR/train.spv"
+        LLVM_PROFILE_FILE=/dev/null \
+            "$PGO_GEN_DIR/tools/spirv-as" --target-env vulkan1.2 "$PGO_PROF_DIR/train.spvasm" -o "$PGO_PROF_DIR/train.spv"
         PGO_SPVS=("$PGO_PROF_DIR/train.spv")
     fi
 
+    idx=0
     for spv in "${PGO_SPVS[@]}"; do
+        idx=$((idx + 1))
         base="$(basename "$spv" .spv)"
-        LLVM_PROFILE_FILE="$PGO_PROF_DIR/st_${base}_O.profraw" \
-            "$PGO_GEN_DIR/tools/spirv-opt" -O "$spv" -o "$PGO_PROF_DIR/${base}_O.spv" || true
-        if [[ -f "$PGO_PROF_DIR/${base}_O.spv" ]]; then
-            LLVM_PROFILE_FILE="$PGO_PROF_DIR/st_${base}_m2.profraw" \
+        out_O="$PGO_PROF_DIR/${idx}_${base}_O.spv"
+        out_m2="$PGO_PROF_DIR/${idx}_${base}_m2.spv"
+        LLVM_PROFILE_FILE="$PGO_PROF_DIR/st_${idx}_${base}_O.profraw" \
+            "$PGO_GEN_DIR/tools/spirv-opt" -O "$spv" -o "$out_O" || true
+        if [[ -f "$out_O" ]]; then
+            LLVM_PROFILE_FILE="$PGO_PROF_DIR/st_${idx}_${base}_m2.profraw" \
                 "$PGO_GEN_DIR/tools/spirv-opt" \
                 --strip-debug --strip-nonsemantic --local-image-redundancy-elimination --late-shader \
                 --strength-reduction --combine-access-chains --eliminate-insert-extract --eliminate-dead-inserts \
                 --vector-dce --register-pressure-scheduling --eliminate-dead-code-aggressive \
                 --eliminate-dead-const --unify-const --remove-duplicates --cfg-cleanup --trim-capabilities --compact-ids \
-                "$PGO_PROF_DIR/${base}_O.spv" -o "$PGO_PROF_DIR/${base}_m2.spv" || true
-            LLVM_PROFILE_FILE="$PGO_PROF_DIR/st_${base}_val.profraw" \
-                "$PGO_GEN_DIR/tools/spirv-val" --target-env vulkan1.2 --scalar-block-layout --relax-logical-pointer \
-                "$PGO_PROF_DIR/${base}_m2.spv" || true
+                "$out_O" -o "$out_m2" || true
+            if [[ -f "$out_m2" ]]; then
+                LLVM_PROFILE_FILE="$PGO_PROF_DIR/st_${idx}_${base}_val.profraw" \
+                    "$PGO_GEN_DIR/tools/spirv-val" --target-env vulkan1.2 --scalar-block-layout --relax-logical-pointer \
+                    "$out_m2" || true
+            fi
         fi
     done
 
     PROFDATA_BIN=""
-    if [[ "$HOST_OS" == "macos" ]]; then
+    if [[ -n "${CC:-}" ]]; then
+        CC_DIR="$(dirname "$(command -v "$CC" 2>/dev/null || echo "$CC")")"
+        if [[ -x "$CC_DIR/llvm-profdata" ]]; then
+            PROFDATA_BIN="$CC_DIR/llvm-profdata"
+        fi
+    fi
+    if [[ -z "$PROFDATA_BIN" && "$HOST_OS" == "macos" ]]; then
         PROFDATA_BIN="$(xcrun --find llvm-profdata 2>/dev/null || true)"
     fi
     if [[ -z "$PROFDATA_BIN" ]]; then
@@ -205,7 +245,11 @@ fi
 if [[ "$ENABLE_LTO" == "1" ]]; then
     ST_EXTRA_C_FLAGS="$ST_EXTRA_C_FLAGS -flto=thin"
     ST_EXTRA_CXX_FLAGS="$ST_EXTRA_CXX_FLAGS -flto=thin"
-    ST_EXTRA_EXE_LDFLAGS="$ST_EXTRA_EXE_LDFLAGS -flto=thin -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
+    if [[ "$HOST_OS" == "linux" ]]; then
+        ST_EXTRA_EXE_LDFLAGS="$ST_EXTRA_EXE_LDFLAGS -fuse-ld=lld -flto=thin -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
+    else
+        ST_EXTRA_EXE_LDFLAGS="$ST_EXTRA_EXE_LDFLAGS -flto=thin -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
+    fi
 fi
 
 cmake "${COMMON_CMAKE[@]}" \
@@ -270,16 +314,28 @@ cat > "$SMOKE_DIR/test.spvasm" <<'SPV'
                OpFunctionEnd
 SPV
 
-"$PREFIX/bin/spirv-as" --target-env vulkan1.1 "$SMOKE_DIR/test.spvasm" -o "$SMOKE_DIR/in.spv"
-"$PREFIX/bin/spirv-opt" -O "$SMOKE_DIR/in.spv" -o "$SMOKE_DIR/out.spv"
-"$PREFIX/bin/spirv-val" --target-env vulkan1.1 "$SMOKE_DIR/out.spv"
-"$PREFIX/bin/spirv-cross" --msl --msl-version 20400 --msl-ios "$SMOKE_DIR/out.spv" --output "$SMOKE_DIR/out.metal"
+"$STAGE_INSTALL_DIR/bin/spirv-as" --target-env vulkan1.1 "$SMOKE_DIR/test.spvasm" -o "$SMOKE_DIR/in.spv"
+"$STAGE_INSTALL_DIR/bin/spirv-opt" -O "$SMOKE_DIR/in.spv" -o "$SMOKE_DIR/out.spv"
+"$STAGE_INSTALL_DIR/bin/spirv-val" --target-env vulkan1.1 "$SMOKE_DIR/out.spv"
+"$STAGE_INSTALL_DIR/bin/spirv-cross" --msl --msl-version 20400 --msl-ios "$SMOKE_DIR/out.spv" --output "$SMOKE_DIR/out.metal"
 grep -q "fragment main0_out main0" "$SMOKE_DIR/out.metal"
 echo "Shader smoke check PASSED (spirv-as -> spirv-opt -O -> spirv-val -> spirv-cross MSL)."
 rm -rf "$SMOKE_DIR"
 
-write_toolchain_info "$PREFIX" "shaders" "$VERSION" "$HOST_OS" "$HOST_ARCH" \
+write_toolchain_info "$STAGE_INSTALL_DIR" "shaders" "$VERSION" "$HOST_OS" "$HOST_ARCH" \
     "{\"cli\": [\"spirv-opt\", \"spirv-val\", \"spirv-as\", \"spirv-dis\", \"spirv-cross\"], \"sdk_libs\": true, \"pgo\": $ENABLE_PGO, \"lto\": $ENABLE_LTO}"
+
+mkdir -p "$(dirname "$PREFIX")"
+OLD_PREFIX=""
+if [[ -e "$PREFIX" ]]; then
+    OLD_PREFIX="${PREFIX}.old.$$"
+    mv "$PREFIX" "$OLD_PREFIX"
+fi
+mv "$STAGE_INSTALL_DIR" "$PREFIX"
+if [[ -n "$OLD_PREFIX" ]]; then
+    rm -rf "$OLD_PREFIX"
+fi
+trap - EXIT
 
 if [[ "$SKIP_PACKAGE" == "0" ]]; then
     package_tarball "$(dirname "$PREFIX")" "$(basename "$PREFIX")" "$DIST_DIR/${PKG_NAME}.tar.gz"

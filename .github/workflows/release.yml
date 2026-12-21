@@ -20,7 +20,7 @@ on:
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: compiler-toolchain-${{ github.ref }}
@@ -39,6 +39,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: meta
+        env:
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          INPUT_COMPONENTS: ${{ inputs.components }}
         run: |
           VER="$(python3 -c "import json; print(json.load(open('toolchain.json'))['version'])")"
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
@@ -47,11 +51,11 @@ jobs:
             PUB="true"
             COMPS="all"
           else
-            TAG="${{ inputs.release_tag }}"
+            TAG="${INPUT_RELEASE_TAG}"
             [[ -z "$TAG" ]] && TAG="v${VER}"
             VER="${TAG#v}"
-            PUB="${{ inputs.publish_release }}"
-            COMPS="${{ inputs.components }}"
+            PUB="${INPUT_PUBLISH_RELEASE}"
+            COMPS="${INPUT_COMPONENTS}"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -78,14 +82,17 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build python3
+          sudo apt-get install -y --no-install-recommends build-essential clang llvm lld cmake ninja-build python3
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: brew install ninja zstd
       - name: Build & verify SPIRV-Tools + SPIRV-Cross
+        env:
+          BUILD_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           ./scripts/build-shaders.sh \
-            --version "${{ needs.plan.outputs.version }}" \
+            --version "$BUILD_VERSION" \
+            --pgo --lto \
             --work-dir "$RUNNER_TEMP/shaders-work" \
             --dist-dir "$RUNNER_TEMP/dist"
       - uses: actions/upload-artifact@v4
@@ -151,15 +158,18 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build lld python3 zlib1g-dev libzstd-dev
+          sudo apt-get install -y --no-install-recommends build-essential clang llvm lld cmake ninja-build python3 zlib1g-dev libzstd-dev
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
         run: brew install ninja zstd
       - name: Build & verify LLVM/Clang 24 + LLD
+        env:
+          BUILD_VERSION: ${{ needs.plan.outputs.version }}
         run: |
           ./scripts/build-llvm.sh \
-            --version "${{ needs.plan.outputs.version }}" \
+            --version "$BUILD_VERSION" \
             --targets "AArch64;X86;ARM" \
+            --pgo --lto --zstd on \
             --work-dir "$RUNNER_TEMP/llvm-work" \
             --dist-dir "$RUNNER_TEMP/dist"
       - uses: actions/upload-artifact@v4
@@ -171,6 +181,8 @@ jobs:
   publish-release:
     needs: [plan, build-shaders, build-cpython, build-llvm]
     if: always() && needs.plan.outputs.should_publish == 'true' && (needs.build-shaders.result == 'success' || needs.build-shaders.result == 'skipped') && (needs.build-cpython.result == 'success' || needs.build-cpython.result == 'skipped') && (needs.build-llvm.result == 'success' || needs.build-llvm.result == 'skipped')
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -211,8 +223,9 @@ jobs:
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.plan.outputs.tag }}
         run: |
-          TAG="${{ needs.plan.outputs.tag }}"
+          TAG="$RELEASE_TAG"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-dist/* --clobber
           else

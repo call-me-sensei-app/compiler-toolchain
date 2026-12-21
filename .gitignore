@@ -4,5 +4,7 @@ dist/
 install/
 *.tar.gz
 *.tar.zst
+*.profraw
+*.profdata
 .DS_Store
 __pycache__/
