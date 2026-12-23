@@ -178,9 +178,62 @@ jobs:
           path: ${{ runner.temp }}/dist/llvm-*.tar.gz
           retention-days: 14
 
-  publish-release:
+  verify-integration:
     needs: [plan, build-shaders, build-cpython, build-llvm]
-    if: always() && needs.plan.outputs.should_publish == 'true' && (needs.build-shaders.result == 'success' || needs.build-shaders.result == 'skipped') && (needs.build-cpython.result == 'success' || needs.build-cpython.result == 'skipped') && (needs.build-llvm.result == 'success' || needs.build-llvm.result == 'skipped')
+    if: always() && (needs.build-llvm.result == 'success' || needs.build-llvm.result == 'skipped') && (needs.build-shaders.result == 'success' || needs.build-shaders.result == 'skipped') && (needs.build-cpython.result == 'success' || needs.build-cpython.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos-arm64
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools for CMake integration test (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+      - name: Install build tools for CMake integration test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build
+      - name: Download built component tarballs
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/verify-dist
+          merge-multiple: true
+      - name: Install downloaded components and run cross-component integration suite
+        env:
+          BUILD_TAG: ${{ needs.plan.outputs.tag }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          COMPS=()
+          for c in llvm shaders cpython; do
+            if ls "$RUNNER_TEMP/verify-dist/${c}-"*"-${PLATFORM}.tar.gz" >/dev/null 2>&1; then
+              COMPS+=("$c")
+            fi
+          done
+          if [[ ${#COMPS[@]} -eq 0 ]]; then
+            echo "No artifacts for $PLATFORM; skipping."
+            exit 0
+          fi
+          COMP_CSV="$(IFS=,; echo "${COMPS[*]}")"
+          ./scripts/install.sh \
+            --version "$BUILD_TAG" \
+            --components "$COMP_CSV" \
+            --from-dir "$RUNNER_TEMP/verify-dist" \
+            --no-verify \
+            --prefix "$RUNNER_TEMP/installed-toolchain"
+          ./scripts/verify-toolchain.sh \
+            --prefix "$RUNNER_TEMP/installed-toolchain" \
+            --require-zstd
+
+  publish-release:
+    needs: [plan, build-shaders, build-cpython, build-llvm, verify-integration]
+    if: always() && needs.plan.outputs.should_publish == 'true' && needs.verify-integration.result == 'success' && (needs.build-shaders.result == 'success' || needs.build-shaders.result == 'skipped') && (needs.build-cpython.result == 'success' || needs.build-cpython.result == 'skipped') && (needs.build-llvm.result == 'success' || needs.build-llvm.result == 'skipped')
     permissions:
       contents: write
     runs-on: ubuntu-24.04

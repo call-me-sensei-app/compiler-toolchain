@@ -92,8 +92,9 @@ COMMON_CMAKE=(
 )
 if [[ "$HOST_OS" == "macos" ]]; then
     COMMON_CMAKE+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}")
-    if [[ -n "${CXX:-}" ]]; then
-        MAC_CXX_DIR="$(dirname "$(command -v "$CXX" 2>/dev/null || echo "$CXX")")"
+    MAC_EFFECTIVE_CXX="${CXX:-$(command -v clang++ 2>/dev/null || true)}"
+    if [[ -n "$MAC_EFFECTIVE_CXX" ]]; then
+        MAC_CXX_DIR="$(dirname "$(command -v "$MAC_EFFECTIVE_CXX" 2>/dev/null || echo "$MAC_EFFECTIVE_CXX")")"
         if [[ -x "$MAC_CXX_DIR/llvm-ar" ]]; then
             COMMON_CMAKE+=(-DCMAKE_AR:FILEPATH="$MAC_CXX_DIR/llvm-ar")
         fi
@@ -276,10 +277,13 @@ if [[ "$ENABLE_LTO" == "1" ]]; then
     ST_LTO_EXE_LDFLAGS="$ST_EXTRA_EXE_LDFLAGS -flto=thin -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
     if [[ "$HOST_OS" == "linux" ]]; then
         ST_LTO_EXE_LDFLAGS="-fuse-ld=lld $ST_LTO_EXE_LDFLAGS"
-    elif [[ -n "${CXX:-}" ]]; then
-        CXX_DIR="$(dirname "$(command -v "$CXX" 2>/dev/null || echo "$CXX")")"
-        if [[ -x "$CXX_DIR/ld64.lld" ]]; then
-            ST_LTO_EXE_LDFLAGS="-fuse-ld=lld --ld-path=$CXX_DIR/ld64.lld $ST_LTO_EXE_LDFLAGS"
+    else
+        LTO_EFFECTIVE_CXX="${CXX:-$(command -v clang++ 2>/dev/null || true)}"
+        if [[ -n "$LTO_EFFECTIVE_CXX" ]]; then
+            CXX_DIR="$(dirname "$(command -v "$LTO_EFFECTIVE_CXX" 2>/dev/null || echo "$LTO_EFFECTIVE_CXX")")"
+            if [[ -x "$CXX_DIR/ld64.lld" ]]; then
+                ST_LTO_EXE_LDFLAGS="-fuse-ld=lld --ld-path=$CXX_DIR/ld64.lld $ST_LTO_EXE_LDFLAGS"
+            fi
         fi
     fi
     LTO_DIR="$WORK_DIR/build-spirv-tools-lto"
@@ -392,6 +396,12 @@ fi
     "$STAGE_INSTALL_DIR/lib/libSPIRV-Tools-opt.a" "$STAGE_INSTALL_DIR/lib/libSPIRV-Tools.a" \
     -o "$SMOKE_DIR/sdk_smoke"
 "$SMOKE_DIR/sdk_smoke"
+if [[ "$HOST_OS" == "macos" && -x /usr/bin/clang++ && "$(command -v "$SDK_TEST_CXX" 2>/dev/null || echo "$SDK_TEST_CXX")" != "/usr/bin/clang++" ]]; then
+    /usr/bin/clang++ -std=c++17 -O2 -I"$STAGE_INSTALL_DIR/include" "$SMOKE_DIR/sdk_smoke.cpp" \
+        "$STAGE_INSTALL_DIR/lib/libSPIRV-Tools-opt.a" "$STAGE_INSTALL_DIR/lib/libSPIRV-Tools.a" \
+        -o "$SMOKE_DIR/sdk_smoke_apple"
+    "$SMOKE_DIR/sdk_smoke_apple"
+fi
 echo "Shader smoke check PASSED (spirv-as -> spirv-opt -O -> spirv-val -> spirv-cross MSL + native SDK link)."
 rm -rf "$SMOKE_DIR"
 

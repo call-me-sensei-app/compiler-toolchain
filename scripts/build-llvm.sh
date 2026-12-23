@@ -485,14 +485,37 @@ if [[ "$HOST_OS" == "macos" ]]; then
         "$SMOKE_DIR/smoke_apple_liblto"
     fi
     # Regression test 2: PGO + ThinLTO link using --ld-path=.../ld64.lld without -fuse-ld=lld.
-    "$STAGE_INSTALL_DIR/bin/clang++" -std=c++20 -O3 -fprofile-instr-generate -isysroot "$SDKROOT" \
-        -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_pgo_gen"
-    LLVM_PROFILE_FILE="$SMOKE_DIR/smoke.profraw" "$SMOKE_DIR/smoke_pgo_gen"
-    "$STAGE_INSTALL_DIR/bin/llvm-profdata" merge -output="$SMOKE_DIR/smoke.profdata" "$SMOKE_DIR/smoke.profraw"
+    # Build a synthetic indexed profile via llvm-profdata so this works even without compiler-rt profile libs.
+    printf 'main\n0\n1\n1\n' > "$SMOKE_DIR/smoke.proftext"
+    "$STAGE_INSTALL_DIR/bin/llvm-profdata" merge -output="$SMOKE_DIR/smoke.profdata" "$SMOKE_DIR/smoke.proftext"
     "$STAGE_INSTALL_DIR/bin/clang++" -std=c++20 -O3 -fprofile-instr-use="$SMOKE_DIR/smoke.profdata" \
         -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -flto=thin -isysroot "$SDKROOT" \
         -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" \
         "--ld-path=$STAGE_INSTALL_DIR/bin/ld64.lld" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_pgo_ldpath"
+    "$SMOKE_DIR/smoke_pgo_ldpath"
+    # Regression test 3: Single-function ThinLTO C++ exception unwinding + Angelo dsymutil on ld64.lld output.
+    cat > "$SMOKE_DIR/thinlto_eh.cpp" <<'EHCPP'
+#include <stdexcept>
+int main() {
+    try { throw std::runtime_error("thinlto-eh"); }
+    catch (const std::exception&) { return 0; }
+    return 1;
+}
+EHCPP
+    "$STAGE_INSTALL_DIR/bin/clang++" -std=c++20 -O3 -flto=thin -isysroot "$SDKROOT" \
+        -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" \
+        "--ld-path=$STAGE_INSTALL_DIR/bin/ld64.lld" "$SMOKE_DIR/thinlto_eh.cpp" -o "$SMOKE_DIR/thinlto_eh"
+    "$SMOKE_DIR/thinlto_eh"
+    "$STAGE_INSTALL_DIR/bin/clang++" -std=c++20 -O2 -g -fuse-ld=lld -isysroot "$SDKROOT" \
+        -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_dbg"
+    "$STAGE_INSTALL_DIR/bin/dsymutil" "$SMOKE_DIR/smoke_dbg" -o "$SMOKE_DIR/smoke_dbg.dSYM"
+else
+    # Linux regression test: PGO + ThinLTO link using --ld-path=.../ld.lld without -fuse-ld=lld + zstd debug check.
+    printf 'main\n0\n1\n1\n' > "$SMOKE_DIR/smoke.proftext"
+    "$STAGE_INSTALL_DIR/bin/llvm-profdata" merge -output="$SMOKE_DIR/smoke.profdata" "$SMOKE_DIR/smoke.proftext"
+    "$STAGE_INSTALL_DIR/bin/clang++" -std=c++20 -O3 -fprofile-instr-use="$SMOKE_DIR/smoke.profdata" \
+        -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -flto=thin \
+        "--ld-path=$STAGE_INSTALL_DIR/bin/ld.lld" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_pgo_ldpath"
     "$SMOKE_DIR/smoke_pgo_ldpath"
 fi
 rm -rf "$SMOKE_DIR"

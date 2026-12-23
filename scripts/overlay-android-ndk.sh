@@ -9,6 +9,7 @@ BASE_NDK=""
 LLVM_DIR=""
 OUTPUT_NDK=""
 MODE="copy"
+UPDATE="0"
 
 usage() {
     cat <<EOF
@@ -19,6 +20,7 @@ Options:
   --llvm DIR          Extracted compiler-toolchain llvm prefix directory
   --output DIR        Destination path for the overlaid Android NDK (will be created)
   --symlink           Symlink unchanged top-level NDK dirs instead of copying (fast, minimal disk)
+  --update, --force   Atomically replace --output if it already exists
   -h, --help          Show this help
 
 After running, point UE 5.9 / CMake / Gradle to the overlay:
@@ -34,6 +36,7 @@ while [[ $# -gt 0 ]]; do
         --llvm|--angelo-llvm) LLVM_DIR="$2"; shift 2 ;;
         --output) OUTPUT_NDK="$2"; shift 2 ;;
         --symlink) MODE="symlink"; shift ;;
+        --update|--force) UPDATE="1"; shift ;;
         -h|--help) usage ;;
         *) echo "Unknown option: $1" >&2; usage ;;
     esac
@@ -66,8 +69,8 @@ if [[ ! -d "$BASE_PREBUILT" ]]; then
     HOST_TAG="$(basename "$BASE_PREBUILT")"
 fi
 
-if [[ -e "$OUTPUT_NDK" ]]; then
-    echo "ERROR: Output path already exists: $OUTPUT_NDK (remove it first or pick a new path)" >&2
+if [[ -e "$OUTPUT_NDK" && "$UPDATE" != "1" ]]; then
+    echo "ERROR: Output path already exists: $OUTPUT_NDK (pass --update to replace atomically)" >&2
     exit 1
 fi
 
@@ -204,26 +207,48 @@ PY
     done < <(find "$OUT_PREBUILT/bin" -maxdepth 1 -type f -name '*-linux-android*-clang*' -print0)
 fi
 
-# Probe real Android ARM64 compile + ld.lld link (and static zstd debug-section compression)
+# Probe real Android ARM64 C++20 STL + ThinLTO + Ext-TSP + DT_RELR + llvm-ar + zstd symbolization
 PROBE_DIR="$TMP_NDK/.overlay_probe"
 mkdir -p "$PROBE_DIR"
 cat > "$PROBE_DIR/probe.cpp" <<'CPP'
+#include <cmath>
 #include <cstdint>
-extern "C" uint64_t probe_add(uint64_t a, uint64_t b) { return a + b; }
+#include <string>
+#include <vector>
+extern "C" __attribute__((visibility("default"))) uint64_t probe_add(uint64_t a, uint64_t b) {
+    std::vector<uint64_t> v{a, b};
+    std::string s = std::to_string(v[0] + v[1]);
+    return v[0] + v[1] + static_cast<uint64_t>(s.size() == 0);
+}
 CPP
-ANDROID_PROBE_CLANG="$OUT_PREBUILT/bin/aarch64-linux-android28-clang++"
+ANDROID_PROBE_CLANG="$OUT_PREBUILT/bin/aarch64-linux-android30-clang++"
 if [[ ! -x "$ANDROID_PROBE_CLANG" ]]; then
     ANDROID_PROBE_CLANG="$(find "$OUT_PREBUILT/bin" -maxdepth 1 -name 'aarch64-linux-android*-clang++' | sort -V | tail -n 1 || true)"
 fi
 ANGELO_ZSTD="0"
 if [[ -n "$ANDROID_PROBE_CLANG" && -x "$ANDROID_PROBE_CLANG" ]]; then
-    if "$ANDROID_PROBE_CLANG" -g -gz=zstd -Werror=debug-compression-unavailable -fPIC -shared -fuse-ld=lld \
-        "$PROBE_DIR/probe.cpp" -o "$PROBE_DIR/libprobe.so" 2>/dev/null; then
+    if "$ANDROID_PROBE_CLANG" -std=c++20 -O3 -g -gz=zstd -Werror=debug-compression-unavailable \
+        -fPIC -flto=thin -c "$PROBE_DIR/probe.cpp" -o "$PROBE_DIR/probe.o" 2>/dev/null \
+        && "$OUT_PREBUILT/bin/llvm-ar" rcs "$PROBE_DIR/libprobe.a" "$PROBE_DIR/probe.o" \
+        && "$ANDROID_PROBE_CLANG" -shared -fuse-ld=lld -flto=thin -gz=zstd \
+            -Wl,--lto-O3 -Wl,--lto-CGO3 -Wl,-mllvm,-enable-ext-tsp-block-placement=1 \
+            -Wl,--icf=safe -Wl,--pack-dyn-relocs=android+relr -Wl,--no-undefined \
+            -Wl,--whole-archive "$PROBE_DIR/libprobe.a" -Wl,--no-whole-archive \
+            -static-libstdc++ -o "$PROBE_DIR/libprobe.so" 2>/dev/null; then
         ANGELO_ZSTD="1"
+        if [[ -x "$OUT_PREBUILT/bin/llvm-symbolizer" && -x "$OUT_PREBUILT/bin/llvm-nm" ]]; then
+            PROBE_ADDR="$("$OUT_PREBUILT/bin/llvm-nm" -D "$PROBE_DIR/libprobe.so" | awk '/ probe_add$/ {print $1; exit}')"
+            if [[ -n "$PROBE_ADDR" ]]; then
+                "$OUT_PREBUILT/bin/llvm-symbolizer" -e "$PROBE_DIR/libprobe.so" "0x$PROBE_ADDR" | grep -q "probe.cpp"
+            fi
+        fi
     else
-        # Verify at least non-zstd Android ARM64 compile + link works with bridged compiler-rt
-        "$ANDROID_PROBE_CLANG" -g -fPIC -shared -fuse-ld=lld \
-            "$PROBE_DIR/probe.cpp" -o "$PROBE_DIR/libprobe.so"
+        # Verify at least non-zstd Android ARM64 C++20 ThinLTO + bridged compiler-rt works
+        "$ANDROID_PROBE_CLANG" -std=c++20 -O3 -g -fPIC -flto=thin -c "$PROBE_DIR/probe.cpp" -o "$PROBE_DIR/probe.o"
+        "$OUT_PREBUILT/bin/llvm-ar" rcs "$PROBE_DIR/libprobe.a" "$PROBE_DIR/probe.o"
+        "$ANDROID_PROBE_CLANG" -shared -fuse-ld=lld -flto=thin -Wl,--no-undefined \
+            -Wl,--whole-archive "$PROBE_DIR/libprobe.a" -Wl,--no-whole-archive \
+            -static-libstdc++ -o "$PROBE_DIR/libprobe.so"
     fi
 elif echo 'int _z(int x){return x+1;}' | "$OUT_PREBUILT/bin/clang++" -x c -g -gz=zstd -Werror=debug-compression-unavailable -c - -o /dev/null 2>/dev/null; then
     ANGELO_ZSTD="1"
@@ -239,7 +264,16 @@ clang_major=$ANGELO_CLANG_MAJOR
 zstd=$ANGELO_ZSTD
 EOF
 
+mkdir -p "$(dirname "$OUTPUT_NDK")"
+OLD_NDK=""
+if [[ -e "$OUTPUT_NDK" ]]; then
+    OLD_NDK="${OUTPUT_NDK}.old.$$"
+    mv "$OUTPUT_NDK" "$OLD_NDK"
+fi
 mv "$TMP_NDK" "$OUTPUT_NDK"
+if [[ -n "$OLD_NDK" ]]; then
+    rm -rf "$OLD_NDK"
+fi
 trap - EXIT
 OUT_PREBUILT="$OUTPUT_NDK/toolchains/llvm/prebuilt/$HOST_TAG"
 
