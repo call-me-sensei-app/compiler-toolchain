@@ -6,7 +6,7 @@
       "repo": "https://github.com/call-me-sensei-app/llvm-project.git",
       "upstream": "https://github.com/llvm/llvm-project.git",
       "branch": "angelo/main",
-      "commit": "039edaa1ef4a93097ba63cdcbd181fabf44c98d9",
+      "commit": "ca694380cb7b016d8f0705eaa834acc0e4bb2788",
       "description": "Unified LLVM/Clang 24 + LLD (ld64.lld Mach-O & ld.lld ELF) performance fork"
     },
     "spirv_tools": {

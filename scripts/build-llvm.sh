@@ -471,6 +471,30 @@ if [[ "$HOST_OS" == "macos" ]]; then
 fi
 "$STAGE_INSTALL_DIR/bin/clang++" "${SMOKE_FLAGS[@]}" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke"
 "$SMOKE_DIR/smoke"
+if [[ "$HOST_OS" == "macos" ]]; then
+    # Regression test 1: Apple Clang ThinLTO bitcode (probe-stack=__chkstk_darwin)
+    # linked with Angelo ld64.lld and with default /usr/bin/ld + Angelo libLTO.dylib.
+    if [[ -x /usr/bin/clang++ ]]; then
+        /usr/bin/clang++ -std=c++20 -O3 -flto=thin -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" \
+            -c "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/apple_thinlto.o"
+        "$STAGE_INSTALL_DIR/bin/clang++" -isysroot "$SDKROOT" -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" \
+            -fuse-ld=lld "$SMOKE_DIR/apple_thinlto.o" -o "$SMOKE_DIR/smoke_apple_lld"
+        "$SMOKE_DIR/smoke_apple_lld"
+        "$STAGE_INSTALL_DIR/bin/clang++" -isysroot "$SDKROOT" -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" \
+            "$SMOKE_DIR/apple_thinlto.o" -o "$SMOKE_DIR/smoke_apple_liblto"
+        "$SMOKE_DIR/smoke_apple_liblto"
+    fi
+    # Regression test 2: PGO + ThinLTO link using --ld-path=.../ld64.lld without -fuse-ld=lld.
+    "$STAGE_INSTALL_DIR/bin/clang++" -std=c++20 -O3 -fprofile-instr-generate -isysroot "$SDKROOT" \
+        -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_pgo_gen"
+    LLVM_PROFILE_FILE="$SMOKE_DIR/smoke.profraw" "$SMOKE_DIR/smoke_pgo_gen"
+    "$STAGE_INSTALL_DIR/bin/llvm-profdata" merge -output="$SMOKE_DIR/smoke.profdata" "$SMOKE_DIR/smoke.profraw"
+    "$STAGE_INSTALL_DIR/bin/clang++" -std=c++20 -O3 -fprofile-instr-use="$SMOKE_DIR/smoke.profdata" \
+        -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -flto=thin -isysroot "$SDKROOT" \
+        -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" \
+        "--ld-path=$STAGE_INSTALL_DIR/bin/ld64.lld" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_pgo_ldpath"
+    "$SMOKE_DIR/smoke_pgo_ldpath"
+fi
 rm -rf "$SMOKE_DIR"
 
 EXTRA_JSON="$("$PYTHON3_BIN" - "$TARGETS" "$DIST_COMPONENTS" "$ENABLE_PGO" "$ENABLE_LTO" "$ZSTD_STATIC_LIB" <<'PY'

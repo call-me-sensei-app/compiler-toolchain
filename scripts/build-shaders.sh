@@ -92,6 +92,15 @@ COMMON_CMAKE=(
 )
 if [[ "$HOST_OS" == "macos" ]]; then
     COMMON_CMAKE+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}")
+    if [[ -n "${CXX:-}" ]]; then
+        MAC_CXX_DIR="$(dirname "$(command -v "$CXX" 2>/dev/null || echo "$CXX")")"
+        if [[ -x "$MAC_CXX_DIR/llvm-ar" ]]; then
+            COMMON_CMAKE+=(-DCMAKE_AR:FILEPATH="$MAC_CXX_DIR/llvm-ar")
+        fi
+        if [[ -x "$MAC_CXX_DIR/llvm-ranlib" ]]; then
+            COMMON_CMAKE+=(-DCMAKE_RANLIB:FILEPATH="$MAC_CXX_DIR/llvm-ranlib")
+        fi
+    fi
 elif [[ "$HOST_OS" == "linux" && ("$ENABLE_PGO" == "1" || "$ENABLE_LTO" == "1") ]]; then
     HOST_CC="${CC:-$(command -v clang || true)}"
     HOST_CXX="${CXX:-$(command -v clang++ || true)}"
@@ -242,16 +251,9 @@ TRAINSPV
     ST_EXTRA_CXX_FLAGS="$ST_EXTRA_CXX_FLAGS -fprofile-instr-use=$PGO_PROF_DIR/spirv-tools.profdata -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date"
 fi
 
-if [[ "$ENABLE_LTO" == "1" ]]; then
-    ST_EXTRA_C_FLAGS="$ST_EXTRA_C_FLAGS -flto=thin"
-    ST_EXTRA_CXX_FLAGS="$ST_EXTRA_CXX_FLAGS -flto=thin"
-    if [[ "$HOST_OS" == "linux" ]]; then
-        ST_EXTRA_EXE_LDFLAGS="$ST_EXTRA_EXE_LDFLAGS -fuse-ld=lld -flto=thin -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
-    else
-        ST_EXTRA_EXE_LDFLAGS="$ST_EXTRA_EXE_LDFLAGS -flto=thin -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
-    fi
-fi
-
+# Build portable native-object static SDK archives (and default CLIs) first so
+# installed libSPIRV-Tools*.a archives never embed compiler-specific ThinLTO
+# bitcode that breaks cross-compiler linking (e.g., Apple Clang <-> Angelo Clang 24).
 cmake "${COMMON_CMAKE[@]}" \
     -S "$ST_SRC" \
     -B "$WORK_DIR/build-spirv-tools" \
@@ -266,6 +268,45 @@ cmake "${COMMON_CMAKE[@]}" \
     -DSPIRV_TOOLS_BUILD_STATIC=ON
 ninja -C "$WORK_DIR/build-spirv-tools" -j "$JOBS"
 cmake --install "$WORK_DIR/build-spirv-tools" --strip
+
+if [[ "$ENABLE_LTO" == "1" ]]; then
+    echo "--- SPIRV-Tools ThinLTO + Ext-TSP CLI build (keeps installed SDK .a archives native/portable) ---"
+    ST_LTO_C_FLAGS="$ST_EXTRA_C_FLAGS -flto=thin"
+    ST_LTO_CXX_FLAGS="$ST_EXTRA_CXX_FLAGS -flto=thin"
+    ST_LTO_EXE_LDFLAGS="$ST_EXTRA_EXE_LDFLAGS -flto=thin -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
+    if [[ "$HOST_OS" == "linux" ]]; then
+        ST_LTO_EXE_LDFLAGS="-fuse-ld=lld $ST_LTO_EXE_LDFLAGS"
+    elif [[ -n "${CXX:-}" ]]; then
+        CXX_DIR="$(dirname "$(command -v "$CXX" 2>/dev/null || echo "$CXX")")"
+        if [[ -x "$CXX_DIR/ld64.lld" ]]; then
+            ST_LTO_EXE_LDFLAGS="-fuse-ld=lld --ld-path=$CXX_DIR/ld64.lld $ST_LTO_EXE_LDFLAGS"
+        fi
+    fi
+    LTO_DIR="$WORK_DIR/build-spirv-tools-lto"
+    cmake "${COMMON_CMAKE[@]}" \
+        -S "$ST_SRC" \
+        -B "$LTO_DIR" \
+        -DCMAKE_C_FLAGS="$ST_LTO_C_FLAGS" \
+        -DCMAKE_CXX_FLAGS="$ST_LTO_CXX_FLAGS" \
+        -DCMAKE_EXE_LINKER_FLAGS="$ST_LTO_EXE_LDFLAGS" \
+        -DSPIRV-Headers_SOURCE_DIR="$SH_SRC" \
+        -DSPIRV_SKIP_TESTS=ON \
+        -DSPIRV_SKIP_EXECUTABLES=OFF \
+        -DSPIRV_WERROR=OFF \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DSPIRV_TOOLS_BUILD_STATIC=ON
+    ninja -C "$LTO_DIR" -j "$JOBS" spirv-opt spirv-val spirv-as spirv-dis
+    for cli_tool in spirv-opt spirv-val spirv-as spirv-dis; do
+        if [[ -f "$LTO_DIR/tools/$cli_tool" ]]; then
+            install -m 755 "$LTO_DIR/tools/$cli_tool" "$STAGE_INSTALL_DIR/bin/$cli_tool"
+            if [[ "$HOST_OS" == "macos" ]]; then
+                strip -x "$STAGE_INSTALL_DIR/bin/$cli_tool"
+            elif command -v strip >/dev/null 2>&1; then
+                strip "$STAGE_INSTALL_DIR/bin/$cli_tool"
+            fi
+        fi
+    done
+fi
 
 echo "=== 3. Building & installing SPIRV-Cross (CLI + static libs + headers) ==="
 cmake "${COMMON_CMAKE[@]}" \
@@ -319,7 +360,39 @@ SPV
 "$STAGE_INSTALL_DIR/bin/spirv-val" --target-env vulkan1.1 "$SMOKE_DIR/out.spv"
 "$STAGE_INSTALL_DIR/bin/spirv-cross" --msl --msl-version 20400 --msl-ios "$SMOKE_DIR/out.spv" --output "$SMOKE_DIR/out.metal"
 grep -q "fragment main0_out main0" "$SMOKE_DIR/out.metal"
-echo "Shader smoke check PASSED (spirv-as -> spirv-opt -O -> spirv-val -> spirv-cross MSL)."
+
+# Verify installed static SDK archives contain portable native objects (not LLVM bitcode)
+# and link cleanly as a standalone C++ consumer.
+for archive in "$STAGE_INSTALL_DIR"/lib/libSPIRV-Tools*.a; do
+    [[ -f "$archive" ]] || continue
+    first_member="$(ar t "$archive" | grep '\.o$' | head -n 1 || true)"
+    if [[ -n "$first_member" ]]; then
+        ar p "$archive" "$first_member" > "$SMOKE_DIR/member.o"
+        member_type="$(file -b "$SMOKE_DIR/member.o")"
+        if [[ "$member_type" == *"bitcode"* ]]; then
+            echo "ERROR: $archive($first_member) contains LLVM bitcode ($member_type); SDK archives must be native objects." >&2
+            exit 1
+        fi
+    fi
+done
+cat > "$SMOKE_DIR/sdk_smoke.cpp" <<'SDKCPP'
+#include <spirv-tools/optimizer.hpp>
+int main() {
+    spvtools::Optimizer opt(SPV_ENV_VULKAN_1_1);
+    opt.RegisterPerformancePasses();
+    return 0;
+}
+SDKCPP
+SDK_TEST_CXX="${CXX:-clang++}"
+SDK_TEST_FLAGS=(-std=c++17 -O2 -I"$STAGE_INSTALL_DIR/include")
+if [[ "$HOST_OS" == "macos" ]]; then
+    SDK_TEST_FLAGS+=(-isysroot "$(xcrun --show-sdk-path)")
+fi
+"$SDK_TEST_CXX" "${SDK_TEST_FLAGS[@]}" "$SMOKE_DIR/sdk_smoke.cpp" \
+    "$STAGE_INSTALL_DIR/lib/libSPIRV-Tools-opt.a" "$STAGE_INSTALL_DIR/lib/libSPIRV-Tools.a" \
+    -o "$SMOKE_DIR/sdk_smoke"
+"$SMOKE_DIR/sdk_smoke"
+echo "Shader smoke check PASSED (spirv-as -> spirv-opt -O -> spirv-val -> spirv-cross MSL + native SDK link)."
 rm -rf "$SMOKE_DIR"
 
 write_toolchain_info "$STAGE_INSTALL_DIR" "shaders" "$VERSION" "$HOST_OS" "$HOST_ARCH" \
