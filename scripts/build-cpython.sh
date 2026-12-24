@@ -24,7 +24,8 @@ usage() {
 Usage: $0 [options]
 
 Build and package call-me-sensei-app/cpython (CPython 3.13.13 with tail-call interp,
-NEON/SSE2 SIMD _json & ascii_decode, zlib-ng, OpenSSL 3.5.6, PGO, ThinLTO).
+NEON/SSE2 SIMD _sre/fastsearch/_json/UTF-8, Eisel-Lemire/Schubfach, libdeflate 1.27,
+zlib-ng, OpenSSL 3.5.6, Angelo Clang 24 PGO, ThinLTO + Ext-TSP).
 
 Options:
   --version VER       Release version without leading 'v' (default: $VERSION)
@@ -85,7 +86,7 @@ fi
 
 echo "=== Running CPython smoke verification ==="
 PY="$PREFIX/bin/python3.13"
-"$PY" -c "import json, ssl, sys, sysconfig, zlib; print(sys.version); print('tail_call=', sysconfig.get_config_var('Py_TAIL_CALL_INTERP'), 'zlib=', zlib.ZLIB_RUNTIME_VERSION, 'ssl=', ssl.OPENSSL_VERSION); assert json.loads(json.dumps({'ok': 'hello' * 64}))['ok'] == 'hello' * 64"
+"$PY" -c "import json, ssl, sys, sysconfig, zlib; print(sys.version); print('tail_call=', sysconfig.get_config_var('Py_TAIL_CALL_INTERP'), 'libdeflate=', getattr(zlib, '_LIBDEFLATE_VERSION', None), 'zlib=', zlib.ZLIB_RUNTIME_VERSION, 'ssl=', ssl.OPENSSL_VERSION); assert json.loads(json.dumps({'ok': 'hello' * 64}))['ok'] == 'hello' * 64"
 
 write_toolchain_info "$PREFIX" "cpython" "$VERSION" "$HOST_OS" "$HOST_ARCH" \
     "{\"pgo\": $ENABLE_PGO, \"lto\": $ENABLE_LTO, \"seal_bytecode\": $SEAL_BYTECODE}"

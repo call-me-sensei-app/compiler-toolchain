@@ -1,13 +1,13 @@
 {
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "release_repo": "call-me-sensei-app/compiler-toolchain",
   "components": {
     "llvm": {
       "repo": "https://github.com/call-me-sensei-app/llvm-project.git",
       "upstream": "https://github.com/llvm/llvm-project.git",
       "branch": "angelo/main",
-      "commit": "89c46987a4583aabebffa5bc23a59b7ea8c50a57",
-      "description": "Unified LLVM/Clang 24 + LLD (ld64.lld Mach-O & ld.lld ELF) performance fork"
+      "commit": "8c3ede975a2d4900d3011917a9b17526de7577a6",
+      "description": "Unified LLVM/Clang 24 + LLD (ld64.lld Mach-O & ld.lld ELF) performance fork (InlineCost + SimplifyCFG diamond stores + PGO/ThinLTO/Ext-TSP)"
     },
     "spirv_tools": {
       "repo": "https://github.com/call-me-sensei-app/SPIRV-Tools.git",
@@ -34,8 +34,8 @@
       "repo": "https://github.com/call-me-sensei-app/cpython.git",
       "upstream": "https://github.com/python/cpython.git",
       "branch": "angelo/3.13",
-      "commit": "f6ca81992cb2b11072d350e4b9b52d15231cb48f",
-      "description": "100% cp313 ABI-compatible CPython 3.13.13 fork (tail-call interp, NEON/SSE2 SIMD, sealed bytecode)"
+      "commit": "c82c40e70b7e6aa117cc41d71b7733698d7e4755",
+      "description": "100% cp313 ABI-compatible CPython 3.13.13 fork (tail-call interp, NEON/SSE2 _sre/fastsearch/_json/UTF-8, Eisel-Lemire/Schubfach, libdeflate 1.27, sealed bytecode)"
     }
   }
 }

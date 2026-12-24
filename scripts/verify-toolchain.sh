@@ -258,8 +258,16 @@ CPP
 fi
 
 if [[ -x "$CPYTHON_DIR/bin/python3.13" ]]; then
-    "$CPYTHON_DIR/bin/python3.13" -c "import json, ssl, zlib; assert json.loads(json.dumps({'ok': 'x'*64}))['ok'] == 'x'*64"
-    pass "CPython 3.13 runtime smoke check"
+    "$CPYTHON_DIR/bin/python3.13" -c "
+import json, re, ssl, zlib
+obj = {'ok': 'x'*64, 'nums': [0, -1, 123456789, 3.141592653589793, -0.0, 1e-308, 1.7976931348623157e308]}
+assert json.loads(json.dumps(obj)) == obj
+raw = (b'hello world ' * 2048)
+assert zlib.decompress(zlib.compress(raw, 6)) == raw
+assert re.findall(r'\b(alpha|beta|gamma)\b', 'xx alpha yy beta zz gamma') == ['alpha', 'beta', 'gamma']
+assert ('a' * 100 + 'needle' + 'b' * 100).find('needle') == 100
+"
+    pass "CPython 3.13 runtime smoke check (JSON, float I/O, zlib/libdeflate, regex SIMD, fastsearch)"
 fi
 
 if [[ -n "$ANDROID_NDK" ]]; then

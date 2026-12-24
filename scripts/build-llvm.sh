@@ -373,6 +373,9 @@ TRAINCPP
     fi
     ls -lh "$PROF_DIR/llvm.profdata"
     PROFDATA_FILE="$PROF_DIR/llvm.profdata"
+    # Fresh PGO profiles change module ProfileSummary metadata; clear any stale
+    # Stage-2 objects and ThinLTO cache to prevent ProfileSummary link conflicts.
+    rm -rf "$BUILD_DIR" "$WORK_DIR/thinlto-cache"
 fi
 
 STAGE_INSTALL_DIR="${PREFIX}.staging.$$"
