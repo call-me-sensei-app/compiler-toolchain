@@ -417,6 +417,57 @@ echo "=== Building & installing stripped distribution into staging dir (jobs=$JO
 rm -rf "$STAGE_INSTALL_DIR"
 ninja -C "$BUILD_DIR" -j "$JOBS" install-distribution-stripped
 
+echo "=== Building minimal compiler-rt (builtins + profile) into Clang resource dir ==="
+CRT_BUILD_DIR="$WORK_DIR/compiler-rt-build"
+rm -rf "$CRT_BUILD_DIR"
+CLANG_RES_DIR="$("$STAGE_INSTALL_DIR/bin/clang" -print-resource-dir)"
+CLANG_TRIPLE="$("$STAGE_INSTALL_DIR/bin/clang" -dumpmachine)"
+CRT_CMAKE_ARGS=(
+    -G Ninja
+    -S "$SRC_DIR/compiler-rt"
+    -B "$CRT_BUILD_DIR"
+    -DCMAKE_BUILD_TYPE=Release
+    -DCMAKE_C_COMPILER="$STAGE_INSTALL_DIR/bin/clang"
+    -DCMAKE_CXX_COMPILER="$STAGE_INSTALL_DIR/bin/clang++"
+    -DCMAKE_C_COMPILER_TARGET="$CLANG_TRIPLE"
+    -DCMAKE_CXX_COMPILER_TARGET="$CLANG_TRIPLE"
+    -DCMAKE_AR="$STAGE_INSTALL_DIR/bin/llvm-ar"
+    -DCMAKE_RANLIB="$STAGE_INSTALL_DIR/bin/llvm-ranlib"
+    -DCMAKE_INSTALL_PREFIX="$CLANG_RES_DIR"
+    -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON
+    -DCOMPILER_RT_BUILD_BUILTINS=ON
+    -DCOMPILER_RT_BUILD_PROFILE=ON
+    -DCOMPILER_RT_BUILD_SANITIZERS=OFF
+    -DCOMPILER_RT_BUILD_XRAY=OFF
+    -DCOMPILER_RT_BUILD_LIBFUZZER=OFF
+    -DCOMPILER_RT_BUILD_CTX_PROFILE=OFF
+    -DCOMPILER_RT_BUILD_MEMPROF=OFF
+    -DCOMPILER_RT_BUILD_COPYPROF=OFF
+    -DCOMPILER_RT_BUILD_ORC=OFF
+    -DCOMPILER_RT_BUILD_GWP_ASAN=OFF
+    -DCOMPILER_RT_INCLUDE_TESTS=OFF
+)
+if [[ "$HOST_OS" == "macos" ]]; then
+    CRT_SDKROOT="$(xcrun --show-sdk-path)"
+    CRT_ARCH="$(uname -m)"
+    CRT_CMAKE_ARGS+=(
+        -DCMAKE_C_FLAGS="-isysroot $CRT_SDKROOT"
+        -DCMAKE_CXX_FLAGS="-isysroot $CRT_SDKROOT"
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
+        -DCMAKE_OSX_ARCHITECTURES="$CRT_ARCH"
+        -DCOMPILER_RT_ENABLE_IOS=OFF
+        -DCOMPILER_RT_ENABLE_TVOS=OFF
+        -DCOMPILER_RT_ENABLE_WATCHOS=OFF
+        -DCOMPILER_RT_ENABLE_XROS=OFF
+        -DDARWIN_osx_ARCHS="$CRT_ARCH"
+        -DDARWIN_osx_BUILTIN_ARCHS="$CRT_ARCH"
+    )
+fi
+cmake "${CRT_CMAKE_ARGS[@]}"
+ninja -C "$CRT_BUILD_DIR" -j "$JOBS" builtins profile
+ninja -C "$CRT_BUILD_DIR" install-builtins install-profile
+rm -rf "$CRT_BUILD_DIR"
+
 echo "=== Running LLVM/Clang/LLD smoke verification ==="
 "$STAGE_INSTALL_DIR/bin/clang++" --version
 "$STAGE_INSTALL_DIR/bin/ld64.lld" --version
@@ -487,12 +538,14 @@ if [[ "$HOST_OS" == "macos" ]]; then
             "$SMOKE_DIR/apple_thinlto.o" -o "$SMOKE_DIR/smoke_apple_liblto"
         "$SMOKE_DIR/smoke_apple_liblto"
     fi
-    # Regression test 2: PGO + ThinLTO link using --ld-path=.../ld64.lld without -fuse-ld=lld.
-    # Build a synthetic indexed profile via llvm-profdata so this works even without compiler-rt profile libs.
-    printf 'main\n0\n1\n1\n' > "$SMOKE_DIR/smoke.proftext"
-    "$STAGE_INSTALL_DIR/bin/llvm-profdata" merge -output="$SMOKE_DIR/smoke.profdata" "$SMOKE_DIR/smoke.proftext"
+    # Regression test 2: End-to-end -fprofile-instr-generate -> llvm-profdata -> PGO + ThinLTO link using --ld-path=.../ld64.lld without -fuse-ld=lld.
+    "$STAGE_INSTALL_DIR/bin/clang++" -std=c++20 -O2 -fprofile-instr-generate -isysroot "$SDKROOT" \
+        -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" \
+        "--ld-path=$STAGE_INSTALL_DIR/bin/ld64.lld" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_pgo_gen"
+    LLVM_PROFILE_FILE="$SMOKE_DIR/smoke.profraw" "$SMOKE_DIR/smoke_pgo_gen"
+    "$STAGE_INSTALL_DIR/bin/llvm-profdata" merge -output="$SMOKE_DIR/smoke.profdata" "$SMOKE_DIR/smoke.profraw"
     "$STAGE_INSTALL_DIR/bin/clang++" -std=c++20 -O3 -fprofile-instr-use="$SMOKE_DIR/smoke.profdata" \
-        -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -flto=thin -isysroot "$SDKROOT" \
+        -flto=thin -isysroot "$SDKROOT" \
         -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" \
         "--ld-path=$STAGE_INSTALL_DIR/bin/ld64.lld" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_pgo_ldpath"
     "$SMOKE_DIR/smoke_pgo_ldpath"
@@ -513,12 +566,13 @@ EHCPP
         -mmacosx-version-min="${MACOSX_DEPLOYMENT_TARGET:-13.0}" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_dbg"
     "$STAGE_INSTALL_DIR/bin/dsymutil" "$SMOKE_DIR/smoke_dbg" -o "$SMOKE_DIR/smoke_dbg.dSYM"
 else
-    # Linux regression test: PGO + ThinLTO link using --ld-path=.../ld.lld without -fuse-ld=lld + zstd debug check.
-    printf 'main\n0\n1\n1\n' > "$SMOKE_DIR/smoke.proftext"
-    "$STAGE_INSTALL_DIR/bin/llvm-profdata" merge -output="$SMOKE_DIR/smoke.profdata" "$SMOKE_DIR/smoke.proftext"
+    # Linux regression test: End-to-end -fprofile-instr-generate -> llvm-profdata -> PGO + ThinLTO link using --ld-path=.../ld.lld.
+    "$STAGE_INSTALL_DIR/bin/clang++" -std=c++20 -O2 -fprofile-instr-generate \
+        "--ld-path=$STAGE_INSTALL_DIR/bin/ld.lld" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_pgo_gen"
+    LLVM_PROFILE_FILE="$SMOKE_DIR/smoke.profraw" "$SMOKE_DIR/smoke_pgo_gen"
+    "$STAGE_INSTALL_DIR/bin/llvm-profdata" merge -output="$SMOKE_DIR/smoke.profdata" "$SMOKE_DIR/smoke.profraw"
     "$STAGE_INSTALL_DIR/bin/clang++" -std=c++20 -O3 -fprofile-instr-use="$SMOKE_DIR/smoke.profdata" \
-        -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -flto=thin \
-        "--ld-path=$STAGE_INSTALL_DIR/bin/ld.lld" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_pgo_ldpath"
+        -flto=thin "--ld-path=$STAGE_INSTALL_DIR/bin/ld.lld" "$SMOKE_DIR/smoke.cpp" -o "$SMOKE_DIR/smoke_pgo_ldpath"
     "$SMOKE_DIR/smoke_pgo_ldpath"
 fi
 rm -rf "$SMOKE_DIR"

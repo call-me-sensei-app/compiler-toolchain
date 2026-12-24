@@ -180,6 +180,26 @@ MM
                 pass "iOS: arm64 ObjC++ -> Angelo ld64.lld + Angelo dsymutil"
             fi
         fi
+
+        # 6. macOS: verify real -fprofile-instr-generate -> llvm-profdata -> PGO use + static -gz=zstd ELF debug compression
+        "$CLANGXX" -std=c++20 -O2 -fprofile-instr-generate -isysroot "$SDKROOT" \
+            -mmacosx-version-min=13.0 "--ld-path=$LLD_BIN" "$TMP_DIR/work.cpp" -o "$TMP_DIR/mac_pgo_gen"
+        LLVM_PROFILE_FILE="$TMP_DIR/mac_pgo.profraw" "$TMP_DIR/mac_pgo_gen"
+        "$PROFDATA_BIN" merge -output="$TMP_DIR/mac_pgo.profdata" "$TMP_DIR/mac_pgo.profraw"
+        "$CLANGXX" -std=c++20 -O3 -fprofile-instr-use="$TMP_DIR/mac_pgo.profdata" -flto=thin \
+            -isysroot "$SDKROOT" -mmacosx-version-min=13.0 "--ld-path=$LLD_BIN" \
+            "$TMP_DIR/work.cpp" -o "$TMP_DIR/mac_pgo_use"
+        "$TMP_DIR/mac_pgo_use"
+        pass "macOS: Angelo clang++ real -fprofile-instr-generate -> PGO+ThinLTO round-trip"
+
+        if "$CLANGXX" -target aarch64-unknown-linux-gnu -c -O2 -g -gz=zstd \
+            -Werror=debug-compression-unavailable -x c++ - -o "$TMP_DIR/mac_zstd_elf.o" \
+            <<< 'int f(int x) { return x + 1; }' 2>/dev/null; then
+            pass "macOS: Clang static -gz=zstd ELF debug compression support"
+        elif [[ "$REQUIRE_ZSTD" == "1" ]]; then
+            echo "ERROR: -gz=zstd failed on macOS with --require-zstd enabled" >&2
+            exit 1
+        fi
     else
         LLD_BIN="$LLVM_DIR/bin/ld.lld"
         LTO_CACHE="$TMP_DIR/thinlto-cache"
@@ -259,15 +279,32 @@ fi
 
 if [[ -x "$CPYTHON_DIR/bin/python3.13" ]]; then
     "$CPYTHON_DIR/bin/python3.13" -c "
-import json, re, ssl, zlib
+import json, math, re, ssl, sysconfig, zlib
 obj = {'ok': 'x'*64, 'nums': [0, -1, 123456789, 3.141592653589793, -0.0, 1e-308, 1.7976931348623157e308]}
 assert json.loads(json.dumps(obj)) == obj
+# Guard against use-after-free in fast circular-reference markers during sort_keys
+class K(str):
+    def __lt__(self, o): holder.clear(); return str.__lt__(self, o)
+holder = [{K('b'): 0, K('a'): object()}]
+assert json.dumps(holder, sort_keys=True, default=lambda o: None)
+# Guard against float exponent saturation bug
+assert math.isinf(float('0.' + '0'*999_999 + '1e10000000'))
+assert math.isinf(json.loads('0.' + '0'*999_999 + '1e10000000'))
+# Assert libdeflate is actually linked and working
+assert getattr(zlib, '_LIBDEFLATE_VERSION', None), 'libdeflate missing'
 raw = (b'hello world ' * 2048)
 assert zlib.decompress(zlib.compress(raw, 6)) == raw
 assert re.findall(r'\b(alpha|beta|gamma)\b', 'xx alpha yy beta zz gamma') == ['alpha', 'beta', 'gamma']
 assert ('a' * 100 + 'needle' + 'b' * 100).find('needle') == 100
+# Guard against leaking build-only linker flags or staging prefixes into sysconfig
+ldshared = sysconfig.get_config_var('LDSHARED') or ''
+assert '-mllvm' not in ldshared and '-fuse-ld=lld' not in ldshared, f'leaked flags in LDSHARED: {ldshared}'
+assert '.staging' not in (sysconfig.get_config_var('prefix') or ''), 'staging prefix leaked'
 "
-    pass "CPython 3.13 runtime smoke check (JSON, float I/O, zlib/libdeflate, regex SIMD, fastsearch)"
+    if [[ -x "$CPYTHON_DIR/bin/pip3" ]]; then
+        "$CPYTHON_DIR/bin/pip3" --version >/dev/null
+    fi
+    pass "CPython 3.13 runtime smoke check (JSON, float I/O, zlib/libdeflate, regex SIMD, fastsearch, sysconfig, pip3)"
 fi
 
 if [[ -n "$ANDROID_NDK" ]]; then
@@ -305,6 +342,11 @@ CPP
         echo "ERROR: Could not locate aarch64-linux-android*-clang++ under $ANDROID_NDK" >&2
         exit 1
     fi
+fi
+
+if [[ "$PASS_COUNT" -eq 0 ]]; then
+    echo "ERROR: No verifiable toolchain components found under $PREFIX" >&2
+    exit 1
 fi
 
 echo ""

@@ -120,7 +120,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang cmake curl libbz2-dev libffi-dev liblzma-dev \
+            build-essential clang lld llvm cmake curl libbz2-dev libffi-dev liblzma-dev \
             libncurses-dev libreadline-dev libsqlite3-dev pkg-config uuid-dev
       - name: Build & verify CPython 3.13
         run: |

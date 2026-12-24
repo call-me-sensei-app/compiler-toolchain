@@ -74,6 +74,15 @@ if [[ -e "$OUTPUT_NDK" && "$UPDATE" != "1" ]]; then
     exit 1
 fi
 
+BASE_NDK_REAL="$(cd "$BASE_NDK" && pwd -P)"
+if [[ -e "$OUTPUT_NDK" ]]; then
+    OUTPUT_NDK_REAL="$(cd "$OUTPUT_NDK" && pwd -P)"
+    if [[ "$OUTPUT_NDK_REAL" == "$BASE_NDK_REAL" ]]; then
+        echo "ERROR: --output ($OUTPUT_NDK) resolves to the same path as --base-ndk ($BASE_NDK); refusing to overwrite base NDK" >&2
+        exit 1
+    fi
+fi
+
 echo "=== Creating Android NDK overlay ($MODE mode) ==="
 echo "  Base NDK:    $BASE_NDK ($HOST_TAG)"
 echo "  LLVM:        $LLVM_DIR"

@@ -6,7 +6,7 @@
       "repo": "https://github.com/call-me-sensei-app/llvm-project.git",
       "upstream": "https://github.com/llvm/llvm-project.git",
       "branch": "angelo/main",
-      "commit": "8c3ede975a2d4900d3011917a9b17526de7577a6",
+      "commit": "49d5c796f3ae80aef10cb07dea0d39af2c30e7a4",
       "description": "Unified LLVM/Clang 24 + LLD (ld64.lld Mach-O & ld.lld ELF) performance fork (InlineCost + SimplifyCFG diamond stores + PGO/ThinLTO/Ext-TSP)"
     },
     "spirv_tools": {
@@ -34,7 +34,7 @@
       "repo": "https://github.com/call-me-sensei-app/cpython.git",
       "upstream": "https://github.com/python/cpython.git",
       "branch": "angelo/3.13",
-      "commit": "c82c40e70b7e6aa117cc41d71b7733698d7e4755",
+      "commit": "844443cb7eddf1eb3c8896aaafe08f9232076eb1",
       "description": "100% cp313 ABI-compatible CPython 3.13.13 fork (tail-call interp, NEON/SSE2 _sre/fastsearch/_json/UTF-8, Eisel-Lemire/Schubfach, libdeflate 1.27, sealed bytecode)"
     }
   }
