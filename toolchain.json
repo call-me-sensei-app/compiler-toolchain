@@ -1,20 +1,20 @@
 {
-  "version": "2026.12.2",
+  "version": "2026.12.3",
   "release_repo": "call-me-sensei-app/compiler-toolchain",
   "components": {
     "llvm": {
       "repo": "https://github.com/call-me-sensei-app/llvm-project.git",
       "upstream": "https://github.com/llvm/llvm-project.git",
       "branch": "angelo/main",
-      "commit": "49d5c796f3ae80aef10cb07dea0d39af2c30e7a4",
-      "description": "Unified LLVM/Clang 24 + LLD (ld64.lld Mach-O & ld.lld ELF) performance fork (InlineCost + SimplifyCFG diamond stores + PGO/ThinLTO/Ext-TSP)"
+      "commit": "980bef92377365f395bbd810c0e7dff006352f00",
+      "description": "Unified LLVM/Clang 24 + LLD (ld64.lld Mach-O & ld.lld ELF) floor fork (AArch64 NEON chunked Mat4 interleaved stores, LoopSink cold-call split, VPlan store forwarding, Clang final devirt, fmul+fmls, PGO/ThinLTO/Ext-TSP)"
     },
     "spirv_tools": {
       "repo": "https://github.com/call-me-sensei-app/SPIRV-Tools.git",
       "upstream": "https://github.com/KhronosGroup/SPIRV-Tools.git",
       "branch": "angelo/main",
-      "commit": "98d7916db318dc56fe803ba33e0912e92a7bd0b0",
-      "description": "SPIRV-Tools (spirv-opt) fork with mobile Vulkan & Apple Metal shader pipeline"
+      "commit": "a70c3a09e9b2291ac71ee9be3fadf43c0480dd57",
+      "description": "SPIRV-Tools (spirv-opt) floor fork (2.07x faster -O, split-UBO vector load coalescing, addition-chain Pow/SFU/FDiv floor, matrix column decomp, register-pressure scheduling)"
     },
     "spirv_headers": {
       "repo": "https://github.com/KhronosGroup/SPIRV-Headers.git",
@@ -27,15 +27,15 @@
       "repo": "https://github.com/call-me-sensei-app/SPIRV-Cross.git",
       "upstream": "https://github.com/KhronosGroup/SPIRV-Cross.git",
       "branch": "angelo/main",
-      "commit": "930be81b18af89e9496564f1a97ecfc5c7efab8b",
-      "description": "SPIRV-Cross fork with optimized ParsedIR, containers, and Metal/GLSL emission"
+      "commit": "baaf4f684e7bf93b6e4fc1daf4ba89520e2c6e95",
+      "description": "SPIRV-Cross floor fork (2.12x faster MSL/GLSL emission, streaming parser, flat ID tables, epoch dependency cache, 100% bit-exact parity)"
     },
     "cpython": {
       "repo": "https://github.com/call-me-sensei-app/cpython.git",
       "upstream": "https://github.com/python/cpython.git",
       "branch": "angelo/3.13",
-      "commit": "844443cb7eddf1eb3c8896aaafe08f9232076eb1",
-      "description": "100% cp313 ABI-compatible CPython 3.13.13 fork (tail-call interp, NEON/SSE2 _sre/fastsearch/_json/UTF-8, Eisel-Lemire/Schubfach, libdeflate 1.27, sealed bytecode)"
+      "commit": "92b380bc55d32f6e727477c134837b6b9b00fa1f",
+      "description": "100% cp313 ABI-compatible CPython 3.13.13 floor fork (ARM64 unboxing/NEON JIT up to 356x, affine BCE, virtualized enumerate/zip/listcomp, SIMD builtins/split/_json, single-buffer radix sort)"
     }
   }
 }
