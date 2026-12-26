@@ -84,6 +84,84 @@ int main() {
 }
 CPP
 
+    # Regression guard: 3+3 FP geometry store-chain SLP split with MinVF >= 4
+    # (UE 5.9 GeometryCore TOrientedBox3<float>::EnumerateCorners -> TBox<float>).
+    # Previously crashed with SIGSEGV indexing RangeSizesByIdx[UINT_MAX] on both
+    # Android arm64 (-Os) and Linux x86_64 (-O2).
+    cat > "$TMP_DIR/slp_3plus3_repro.cpp" <<'SLPCPP'
+struct Vec3f { float X, Y, Z; };
+struct Quatf { float X, Y, Z, W; };
+struct Mat3f {
+    Vec3f Row0, Row1, Row2;
+    Vec3f operator*(const Vec3f& V) const {
+        return {
+            Row0.X*V.X + Row0.Y*V.Y + Row0.Z*V.Z,
+            Row1.X*V.X + Row1.Y*V.Y + Row1.Z*V.Z,
+            Row2.X*V.X + Row2.Y*V.Y + Row2.Z*V.Z
+        };
+    }
+};
+Mat3f ToRot(const Quatf& q) {
+    float twoX = 2*q.X, twoY = 2*q.Y, twoZ = 2*q.Z;
+    float twoWX = twoX*q.W, twoWY = twoY*q.W, twoWZ = twoZ*q.W;
+    float twoXX = twoX*q.X, twoXY = twoY*q.X, twoXZ = twoZ*q.X;
+    float twoYY = twoY*q.Y, twoYZ = twoZ*q.Y, twoZZ = twoZ*q.Z;
+    return {
+        {1 - (twoYY + twoZZ), twoXY - twoWZ, twoXZ + twoWY},
+        {twoXY + twoWZ, 1 - (twoXX + twoZZ), twoYZ - twoWX},
+        {twoXZ - twoWY, twoYZ + twoWX, 1 - (twoXX + twoYY)}
+    };
+}
+struct Box3f {
+    Vec3f Min, Max;
+    unsigned char IsValid;
+    Box3f() : Min{0,0,0}, Max{0,0,0}, IsValid(0) {}
+    void Add(const Vec3f& Other) {
+        if (IsValid) {
+            Min.X = Min.X <= Other.X ? Min.X : Other.X;
+            Min.Y = Min.Y <= Other.Y ? Min.Y : Other.Y;
+            Min.Z = Min.Z <= Other.Z ? Min.Z : Other.Z;
+            Max.X = Max.X >= Other.X ? Max.X : Other.X;
+            Max.Y = Max.Y >= Other.Y ? Max.Y : Other.Y;
+            Max.Z = Max.Z >= Other.Z ? Max.Z : Other.Z;
+        } else {
+            Min = Max = Other;
+            IsValid = 1;
+        }
+    }
+};
+struct OBox3f {
+    Quatf Rotation;
+    Vec3f Origin;
+    Vec3f Extents;
+    template<typename F>
+    __attribute__((noinline)) void EnumerateCorners(F CornerPointFunc) const {
+        Mat3f RotMatrix = ToRot(Rotation);
+        float X = Extents.X, Y = Extents.Y, Z = Extents.Z;
+        auto Add = [](Vec3f a, Vec3f b) -> Vec3f { return {a.X+b.X, a.Y+b.Y, a.Z+b.Z}; };
+        CornerPointFunc(Add(RotMatrix * Vec3f{-X,-Y,-Z}, Origin));
+        CornerPointFunc(Add(RotMatrix * Vec3f{ X,-Y,-Z}, Origin));
+        CornerPointFunc(Add(RotMatrix * Vec3f{ X, Y,-Z}, Origin));
+        CornerPointFunc(Add(RotMatrix * Vec3f{-X, Y,-Z}, Origin));
+        CornerPointFunc(Add(RotMatrix * Vec3f{-X,-Y, Z}, Origin));
+        CornerPointFunc(Add(RotMatrix * Vec3f{ X,-Y, Z}, Origin));
+        CornerPointFunc(Add(RotMatrix * Vec3f{ X, Y, Z}, Origin));
+        CornerPointFunc(Add(RotMatrix * Vec3f{-X, Y, Z}, Origin));
+    }
+    explicit operator Box3f() const {
+        Box3f ToRet;
+        EnumerateCorners([&](const Vec3f& Corner) { ToRet.Add(Corner); });
+        return ToRet;
+    }
+};
+Box3f TestConvert(const OBox3f& OB) { return static_cast<Box3f>(OB); }
+SLPCPP
+    "$CLANGXX" --target=aarch64-none-linux-android29 -Os -march=armv8-a -ffp-contract=off \
+        -std=c++20 -c "$TMP_DIR/slp_3plus3_repro.cpp" -o "$TMP_DIR/slp_3plus3_arm64.o"
+    "$CLANGXX" --target=x86_64-unknown-linux-gnu -O2 -ffp-contract=off \
+        -std=c++20 -c "$TMP_DIR/slp_3plus3_repro.cpp" -o "$TMP_DIR/slp_3plus3_x64.o"
+    pass "LLVM SLP 3+3 store-chain MinVF>=4 regression (aarch64-android -Os & x86_64-linux -O2)"
+
     if [[ "$HOST_OS" == "macos" ]]; then
         SDKROOT="$(xcrun --show-sdk-path)"
         LLD_BIN="$LLVM_DIR/bin/ld64.lld"

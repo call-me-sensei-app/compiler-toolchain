@@ -81,5 +81,5 @@ Local checkouts can be passed directly (skipping fresh clones) via `--src-dir` /
 
 1. Rebase the individual fork(s) (`llvm-project`, `SPIRV-Tools`, `SPIRV-Cross`, or `cpython`) onto upstream `main` / `3.13` and run their test gates.
 2. Update the pinned commit SHA(s) and `version` in [`toolchain.json`](toolchain.json).
-3. Commit and push a release tag (e.g. `git tag v2026.12.4 && git push origin v2026.12.4`) — GitHub Actions builds macOS arm64 and Linux x86_64 tarballs, verifies smoke tests, generates `SHA256SUMS.txt` + `release-manifest.json`, and publishes the GitHub Release automatically so `--version latest` resolves to it.
+3. Commit and push a release tag (e.g. `git tag v2026.12.5 && git push origin v2026.12.5`) — GitHub Actions builds macOS arm64 and Linux x86_64 tarballs, verifies smoke tests, generates `SHA256SUMS.txt` + `release-manifest.json`, and publishes the GitHub Release automatically so `--version latest` resolves to it.
 4. **Always update both `call-me-sensei-app/unreal-engine` and `angelo` whenever a new release tag is cut** (rebuild/sync `libAngeloSpirvOpt`, refresh any pinned toolchain versions/CI caches, and verify downstream builds) — otherwise downstream users will not receive the new compiler/shader/CPython improvements.

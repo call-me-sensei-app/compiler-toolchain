@@ -1,12 +1,12 @@
 {
-  "version": "2026.12.4",
+  "version": "2026.12.5",
   "release_repo": "call-me-sensei-app/compiler-toolchain",
   "components": {
     "llvm": {
       "repo": "https://github.com/call-me-sensei-app/llvm-project.git",
       "upstream": "https://github.com/llvm/llvm-project.git",
       "branch": "angelo/main",
-      "commit": "b3afaeb1f7d0666e90a6fd4dfc70909d8baaf2a8",
+      "commit": "cf3a8bed1b8d73c6b7a19786f9e20834e1ec4168",
       "description": "Unified LLVM/Clang 24 + LLD (ld64.lld Mach-O & ld.lld ELF) floor fork (AArch64 NEON chunked Mat4 interleaved stores, LoopSink cold-call split, VPlan store forwarding, Clang final devirt, fmul+fmls, PGO/ThinLTO/Ext-TSP)"
     },
     "spirv_tools": {
