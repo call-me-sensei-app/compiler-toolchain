@@ -89,8 +89,41 @@ sha256_of() {
 HOST_OS="${OS_OVERRIDE:-$(detect_os)}"
 HOST_ARCH="${ARCH_OVERRIDE:-$(detect_arch)}"
 
+resolve_latest_version() {
+    if [[ -n "$FROM_DIR" && -f "$FROM_DIR/SHA256SUMS.txt" ]]; then
+        local from_ver
+        from_ver="$(awk '{print $2}' "$FROM_DIR/SHA256SUMS.txt" | sed -nE 's/^(llvm|shaders|cpython)-([0-9]+\.[0-9]+\.[0-9]+)-.*/v\2/p' | head -n 1)"
+        if [[ -n "$from_ver" ]]; then
+            echo "$from_ver"
+            return 0
+        fi
+    fi
+
+    # 1. Try GitHub latest release redirect (https://github.com/<repo>/releases/latest -> .../tag/<TAG>)
+    local loc tag
+    loc="$(curl -fsSI "https://github.com/${REPO}/releases/latest" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="location:"{print $2}' | tail -n 1 || true)"
+    tag="${loc##*/}"
+    if [[ -n "$tag" && "$tag" != "releases" && "$tag" != "latest" ]]; then
+        echo "$tag"
+        return 0
+    fi
+
+    # 2. Fallback: read pinned version from main's toolchain.json
+    local json_ver
+    json_ver="$(curl -fsSL "https://raw.githubusercontent.com/${REPO}/main/toolchain.json" 2>/dev/null | sed -nE 's/^[[:space:]]*"version"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' | head -n 1 || true)"
+    if [[ -n "$json_ver" ]]; then
+        echo "v${json_ver#v}"
+        return 0
+    fi
+    return 1
+}
+
+if [[ -z "$VERSION" || "$VERSION" == "latest" ]]; then
+    VERSION="$(resolve_latest_version || true)"
+fi
+
 if [[ -z "$VERSION" ]]; then
-    echo "ERROR: --version TAG is required when toolchain.json is not present" >&2
+    echo "ERROR: Could not resolve latest release tag; pass --version TAG explicitly" >&2
     exit 1
 fi
 VER_STRIPPED="${VERSION#v}"

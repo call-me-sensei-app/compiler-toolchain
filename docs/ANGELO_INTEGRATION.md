@@ -7,7 +7,7 @@ Angelo uses all three toolchain bundles: **CPython 3.13** (`angelo/3.13`), **LLV
 ## 1. Install All Components
 
 ```bash
-./scripts/install.sh --version v2026.12.1 --components llvm,shaders,cpython --prefix ~/.compiler-toolchain
+./scripts/install.sh --version latest --components llvm,shaders,cpython --prefix ~/.compiler-toolchain
 source ~/.compiler-toolchain/env.sh
 ```
 

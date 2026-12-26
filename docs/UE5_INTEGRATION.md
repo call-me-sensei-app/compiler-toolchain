@@ -7,7 +7,7 @@ None of these optimizations require rewriting your game’s C++, Blueprints, or 
 ## 1. Install the Prebuilt Toolchain
 
 ```bash
-./scripts/install.sh --version v2026.12.1 --components llvm,shaders --prefix ~/.compiler-toolchain
+./scripts/install.sh --version latest --components llvm,shaders --prefix ~/.compiler-toolchain
 source ~/.compiler-toolchain/env.sh
 ```
 

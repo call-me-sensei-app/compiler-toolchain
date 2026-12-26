@@ -23,17 +23,17 @@ Install all components (or any subset) from a published GitHub Release with auto
 
 ```bash
 # Install all components (e.g. for Angelo) into ~/.compiler-toolchain
-./scripts/install.sh --version v2026.12.1 --components llvm,shaders,cpython --prefix ~/.compiler-toolchain
+./scripts/install.sh --version latest --components llvm,shaders,cpython --prefix ~/.compiler-toolchain
 source ~/.compiler-toolchain/env.sh
 
 # Or install only C++ + shaders (e.g. for UE 5.9 / mobile CI):
-./scripts/install.sh --version v2026.12.1 --components llvm,shaders --prefix "$RUNNER_TEMP/compiler-toolchain"
+./scripts/install.sh --version latest --components llvm,shaders --prefix "$RUNNER_TEMP/compiler-toolchain"
 ```
 
 Or run directly via `curl` in CI without cloning this repo:
 ```bash
 curl -fsSL https://raw.githubusercontent.com/call-me-sensei-app/compiler-toolchain/main/scripts/install.sh \
-  | bash -s -- --version v2026.12.1 --components llvm,shaders --prefix "$HOME/.compiler-toolchain"
+  | bash -s -- --version latest --components llvm,shaders --prefix "$HOME/.compiler-toolchain"
 ```
 
 ---
@@ -81,5 +81,5 @@ Local checkouts can be passed directly (skipping fresh clones) via `--src-dir` /
 
 1. Rebase the individual fork(s) (`llvm-project`, `SPIRV-Tools`, `SPIRV-Cross`, or `cpython`) onto upstream `main` / `3.13` and run their test gates.
 2. Update the pinned commit SHA(s) and `version` in [`toolchain.json`](toolchain.json).
-3. Commit and push a release tag (e.g. `git tag v2026.12.1 && git push origin v2026.12.1`) — GitHub Actions builds macOS arm64 and Linux x86_64 tarballs, verifies smoke tests, generates `SHA256SUMS.txt` + `release-manifest.json`, and publishes the GitHub Release automatically.
-4. Bump the `--version` tag in Angelo and UE 5.9 CI.
+3. Commit and push a release tag (e.g. `git tag v2026.12.4 && git push origin v2026.12.4`) — GitHub Actions builds macOS arm64 and Linux x86_64 tarballs, verifies smoke tests, generates `SHA256SUMS.txt` + `release-manifest.json`, and publishes the GitHub Release automatically so `--version latest` resolves to it.
+4. **Always update both `call-me-sensei-app/unreal-engine` and `angelo` whenever a new release tag is cut** (rebuild/sync `libAngeloSpirvOpt`, refresh any pinned toolchain versions/CI caches, and verify downstream builds) — otherwise downstream users will not receive the new compiler/shader/CPython improvements.
