@@ -6,7 +6,7 @@
       "repo": "https://github.com/call-me-sensei-app/llvm-project.git",
       "upstream": "https://github.com/llvm/llvm-project.git",
       "branch": "angelo/main",
-      "commit": "cf3a8bed1b8d73c6b7a19786f9e20834e1ec4168",
+      "commit": "d0d29eb8a592fd025480fd000c66e9d69c2888cb",
       "description": "Unified LLVM/Clang 24 + LLD (ld64.lld Mach-O & ld.lld ELF) floor fork (AArch64 NEON chunked Mat4 interleaved stores, LoopSink cold-call split, VPlan store forwarding, Clang final devirt, fmul+fmls, PGO/ThinLTO/Ext-TSP)"
     },
     "spirv_tools": {

@@ -162,6 +162,27 @@ SLPCPP
         -std=c++20 -c "$TMP_DIR/slp_3plus3_repro.cpp" -o "$TMP_DIR/slp_3plus3_x64.o"
     pass "LLVM SLP 3+3 store-chain MinVF>=4 regression (aarch64-android -Os & x86_64-linux -O2)"
 
+    # Regression check: ELF executables >= 64 KiB use lld/ELF writeOutputStreaming() after releaseLookupMaps().
+    # Verify _start entry address is preserved (non-zero, zero warnings) on both macOS and Linux hosts.
+    cat > "$TMP_DIR/elf_streaming_entry.s" <<'ELFASM'
+.text
+.globl _start
+_start:
+    ret
+.data
+.globl pad
+pad:
+    .space 80000
+ELFASM
+    "$LLVM_DIR/bin/clang" --target=x86_64-unknown-linux-gnu -c "$TMP_DIR/elf_streaming_entry.s" -o "$TMP_DIR/elf_streaming_entry.o"
+    "$LLVM_DIR/bin/ld.lld" --fatal-warnings -m elf_x86_64 "$TMP_DIR/elf_streaming_entry.o" -o "$TMP_DIR/elf_streaming_entry.out"
+    ENTRY_HEX="$("$LLVM_DIR/bin/llvm-readelf" -h "$TMP_DIR/elf_streaming_entry.out" | awk '/Entry point address:/ {print $4}')"
+    if [[ -z "$ENTRY_HEX" || "$ENTRY_HEX" == "0x0" ]]; then
+        echo "ERROR: ld.lld streaming ELF writer dropped _start entry point (e_entry=$ENTRY_HEX)" >&2
+        exit 1
+    fi
+    pass "LLD ELF >=64KiB streaming writer preserves _start entry point ($ENTRY_HEX)"
+
     if [[ "$HOST_OS" == "macos" ]]; then
         SDKROOT="$(xcrun --show-sdk-path)"
         LLD_BIN="$LLVM_DIR/bin/ld64.lld"
