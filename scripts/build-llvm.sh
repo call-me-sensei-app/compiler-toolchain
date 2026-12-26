@@ -395,7 +395,10 @@ if [[ "$ENABLE_LTO" == "1" ]]; then
     if [[ "$HOST_OS" == "macos" ]]; then
         LTO_LDFLAGS="-Wl,-cache_path_lto,$LTO_CACHE_DIR -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
     else
-        LTO_LDFLAGS="-Wl,--thinlto-cache-dir=$LTO_CACHE_DIR -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
+        # Pass -fuse-ld=lld explicitly in CMAKE_*_LINKER_FLAGS as well as LLVM_USE_LINKER=lld:
+        # CMake's early compiler-check (project(LLVM)) runs before LLVM_USE_LINKER is applied,
+        # so GNU /usr/bin/ld would otherwise fail on -Wl,-mllvm,... ("unrecognised emulation mode: llvm").
+        LTO_LDFLAGS="-fuse-ld=lld -Wl,--thinlto-cache-dir=$LTO_CACHE_DIR -Wl,-mllvm,-enable-ext-tsp-block-placement=1"
     fi
     CMAKE_ARGS+=(
         -DLLVM_ENABLE_LTO=Thin

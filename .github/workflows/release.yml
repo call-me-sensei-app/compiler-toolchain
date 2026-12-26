@@ -102,8 +102,8 @@ jobs:
           retention-days: 14
 
   build-cpython:
-    needs: plan
-    if: needs.plan.outputs.build_cpython == 'true'
+    needs: [plan, build-llvm]
+    if: always() && needs.plan.outputs.build_cpython == 'true' && (needs.build-llvm.result == 'success' || needs.build-llvm.result == 'skipped')
     strategy:
       fail-fast: false
       matrix:
@@ -122,6 +122,19 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang lld llvm cmake curl libbz2-dev libffi-dev liblzma-dev \
             libncurses-dev libreadline-dev libsqlite3-dev pkg-config uuid-dev
+      - name: Download freshly built Angelo LLVM/Clang 24 (for tail-call + PGO + ThinLTO CPython)
+        if: needs.build-llvm.result == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: llvm-${{ matrix.platform }}
+          path: ${{ runner.temp }}/llvm-dist
+      - name: Unpack Angelo LLVM/Clang 24
+        if: needs.build-llvm.result == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/angelo-llvm"
+          tar -xzf "$RUNNER_TEMP/llvm-dist"/llvm-*.tar.gz -C "$RUNNER_TEMP/angelo-llvm" --strip-components=1
+          "$RUNNER_TEMP/angelo-llvm/bin/clang" --version
+          echo "COMPILER_TOOLCHAIN_LLVM_DIR=$RUNNER_TEMP/angelo-llvm" >> "$GITHUB_ENV"
       - name: Build & verify CPython 3.13
         run: |
           ./scripts/build-cpython.sh \
