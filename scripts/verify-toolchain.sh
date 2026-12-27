@@ -347,6 +347,44 @@ if [[ -d "$SHADERS_DIR/lib" ]]; then
     done
     pass "Shaders SDK: all libSPIRV-Tools*.a archives contain portable native objects"
 
+    if command -v pkg-config >/dev/null && command -v cc >/dev/null; then
+        (
+            export PKG_CONFIG_LIBDIR="$SHADERS_DIR/lib/pkgconfig:$SHADERS_DIR/share/pkgconfig" PKG_CONFIG_PATH=
+            check_sdk_dir() {
+                local actual
+                actual=$(pkg-config --variable="$2" "$1")
+                [[ $actual -ef $3 || ${actual//\\ / } -ef $3 ]] || { echo "ERROR: $1 $2 points to $actual instead of $3" >&2; exit 1; }
+            }
+            check_sdk_dir SPIRV-Headers includedir "$SHADERS_DIR/include"
+            cat > "$TMP_DIR/tools.c" <<'C'
+#include <spirv-tools/libspirv.h>
+int main(void) {
+    spv_context ctx = spvContextCreate(SPV_ENV_UNIVERSAL_1_0);
+    if (!ctx) return 1;
+    spvContextDestroy(ctx);
+    return 0;
+}
+C
+            cat > "$TMP_DIR/cross.c" <<'C'
+#include <spirv_cross_c.h>
+int main(void) {
+    spvc_context ctx;
+    if (spvc_context_create(&ctx) != SPVC_SUCCESS) return 1;
+    spvc_context_destroy(ctx);
+    return 0;
+}
+C
+            for pkg in SPIRV-Tools SPIRV-Tools-shared spirv-cross-c; do
+                check_sdk_dir "$pkg" libdir "$SHADERS_DIR/lib"
+                client=tools
+                if [[ "$pkg" == spirv-cross-c ]]; then client=cross; fi
+                pkg-config --cflags --libs "$pkg" | xargs cc "$TMP_DIR/$client.c" -o "$TMP_DIR/sdk_client" -Wl,-rpath,"$SHADERS_DIR/lib"
+                "$TMP_DIR/sdk_client"
+            done
+        )
+        pass "Shaders SDK: pkg-config paths, static and shared C clients"
+    fi
+
     cat > "$TMP_DIR/spv_consumer.cpp" <<'CPP'
 #include <spirv-tools/optimizer.hpp>
 int main() {

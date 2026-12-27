@@ -326,6 +326,7 @@ cmake "${COMMON_CMAKE[@]}" \
     -DSPIRV_CROSS_ENABLE_REFLECT=ON
 ninja -C "$WORK_DIR/build-spirv-cross" -j "$JOBS"
 cmake --install "$WORK_DIR/build-spirv-cross" --strip
+"$PYTHON3_BIN" "$SCRIPT_DIR/fix-shader-pkgconfig.py" "$STAGE_INSTALL_DIR"
 
 echo "=== 4. End-to-end SPIR-V -> spirv-opt -O -> spirv-val -> spirv-cross (MSL) smoke test ==="
 SMOKE_DIR="$WORK_DIR/smoke"
